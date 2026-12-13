@@ -1114,7 +1114,8 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
 
   const activeResolution = resolutionMode === 'custom' ? Number(customResolution) : resolution;
   const resolutionCapability = protocolProfile.parameters.resolution;
-  const activeProtocolResolution = resolutionCapability.visible && resolutionCapability.values.includes(activeResolution)
+  // 自定义清晰度保留输入值供校验和提交使用，避免尺寸为 768p 时回退发送 480p。
+  const activeProtocolResolution = resolutionMode === 'custom' || resolutionCapability.values.includes(activeResolution)
     ? activeResolution
     : (resolutionCapability.values[0] || activeResolution);
   const sizeCapability = protocolProfile.parameters.size;
@@ -1625,7 +1626,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
                     <span className="flex h-5 items-center gap-1 text-xs font-medium text-muted-foreground"><ScanLine data-testid="video-resolution-icon" className="size-3" />{t('video.resolution')}</span>
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       {resolutionCapability.values.map(value => <button type="button" key={value} className={cn(parameterButton, resolutionMode === 'preset' && activeProtocolResolution === value && 'border-primary bg-primary/10 text-primary')} onClick={() => { setResolution(value); setResolutionMode('preset'); updateVideoSizeFromAspectRatio(sizeAspectRatio, value); }}>{getVideoResolutionLabel(value)}</button>)}
-                      {resolutionCapability.allowCustom && <Input className="h-8 w-24 shrink-0 rounded-md px-2 text-xs" inputMode="numeric" value={customResolution} placeholder={t('video.customResolution')} onChange={event => { setCustomResolution(event.target.value); const value = Number(event.target.value); if (isValidVideoResolution(value)) { setResolution(value); setResolutionMode('custom'); updateVideoSizeFromAspectRatio(sizeAspectRatio, value); } }} />}
+                      {resolutionCapability.allowCustom && <Input className="h-8 w-24 shrink-0 rounded-md px-2 text-xs" inputMode="numeric" value={customResolution} placeholder={t('video.customResolution')} onChange={event => { setCustomResolution(event.target.value); setResolutionMode('custom'); const value = Number(event.target.value); if (isValidVideoResolution(value)) { setResolution(value); updateVideoSizeFromAspectRatio(sizeAspectRatio, value); } }} />}
                     </div>
                   </div>}
                   <div className="min-w-0 space-y-1.5">

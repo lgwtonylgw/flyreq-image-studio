@@ -1024,6 +1024,55 @@ describe('VideoGenerationWorkspace', () => {
     expect(screen.getByLabelText('Height')).toHaveValue('1280');
   });
 
+  it('提交自定义清晰度时保持尺寸、任务历史和请求参数一致', async () => {
+    const registry = loadRegistry();
+    registry.videoModels[0].protocol = 'new-api';
+    registry.videoModels[0].modelId = 'minimax-h3-base-fast';
+    saveRegistry(registry);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'custom-resolution-task', status: 'failed', error: 'upstream rejected', createdAt: new Date().toISOString() }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <LanguageProvider initialLocale="en">
+        <VideoGenerationWorkspace onConfigureApiKey={vi.fn()} showToast={vi.fn()} />
+      </LanguageProvider>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('144-4320'), { target: { value: '768' } });
+    fireEvent.click(screen.getAllByRole('button', { name: '16:9' })[0]);
+    expect(screen.getByLabelText('Width')).toHaveValue('1366');
+    expect(screen.getByLabelText('Height')).toHaveValue('768');
+    fireEvent.change(screen.getByPlaceholderText('Describe the scene, motion, camera, pacing, and sound you want…'), { target: { value: 'Waves' } });
+    fireEvent.click(screen.getByTitle('Generate video'));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    const request = fetchMock.mock.calls[0][1] as RequestInit;
+    const body = request.body as FormData;
+    expect(body.get('resolution')).toBe('768');
+    expect(body.get('size')).toBe('1366x768');
+    const jobs = JSON.parse(localStorage.getItem('flyreq-video-jobs') || '[]');
+    expect(jobs[0]).toEqual(expect.objectContaining({ resolution: 768, videoSize: '1366x768' }));
+  });
+
+  it('阻止无效的自定义清晰度回退到预设后提交', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const showToast = vi.fn();
+    render(
+      <LanguageProvider initialLocale="en">
+        <VideoGenerationWorkspace onConfigureApiKey={vi.fn()} showToast={showToast} />
+      </LanguageProvider>,
+    );
+    fireEvent.change(screen.getByPlaceholderText('Describe the scene, motion, camera, pacing, and sound you want…'), { target: { value: 'Waves' } });
+    fireEvent.change(screen.getByPlaceholderText('144-4320'), { target: { value: '768' } });
+    fireEvent.change(screen.getByPlaceholderText('144-4320'), { target: { value: '76' } });
+    expect(screen.getByTitle('Generate video')).toBeDisabled();
+    fireEvent.click(screen.getByTitle('Generate video'));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('shows xAI resolution and aspect-ratio controls without a size control', () => {
     const registry = loadRegistry();
     registry.videoModels[0].protocol = 'xai';
