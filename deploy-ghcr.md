@@ -11,7 +11,7 @@
 
 ## 2. 首次准备服务器
 
-使用 Bash、Docker Compose v2.24.4 或更高版本以及 `flock`（Ubuntu/Debian 的 `util-linux` 包）。检查 `sudo ss -ltnp 'sport = :3002'` 的结果，确认宿主机端口可用。使用同一个具有 Docker 权限的 Linux 用户拉取并部署镜像。
+使用 Bash、Docker Compose v2.24.4 或更高版本以及 `flock`（Ubuntu/Debian 的 `util-linux` 包）。历史镜像清理还需要 Python 3.10 或更高版本，使用标准库即可。检查 `sudo ss -ltnp 'sport = :3002'` 的结果，确认宿主机端口可用。使用同一个具有 Docker 权限的 Linux 用户拉取并部署镜像。
 
 创建 `/data/flyreq-image-studio`，从当前仓库上传以下文件。已有生产配置时保留服务器上的版本。
 
@@ -19,6 +19,7 @@
 | --- | --- |
 | `docker-compose.yml` | `docker-compose.yml` |
 | `deploy-image.sh` | `deploy-image.sh` |
+| `scripts/cleanup-flyreq-images.py` | `scripts/cleanup-flyreq-images.py` |
 | `backend/.env.example` | `.env` |
 | `backend/prompts.json` | `prompts.json` |
 | `backend/blacklist.json` | `blacklist.json` |
@@ -61,6 +62,30 @@ curl -fsS -o /dev/null http://127.0.0.1:3002/
 ```
 
 后续升级重复构建和部署。需要恢复时运行 `bash deploy-image.sh rollback`。如果最近一次升级失败，脚本恢复上一次健康镜像。如果当前运行的是最近一次成功部署的镜像，脚本切回上一版健康镜像。镜像记录写在 `.release/images`，随部署目录保留。回滚仅切换应用镜像。升级前备份 `data/`，回滚前确认旧版程序兼容当前数据。
+
+### 历史镜像清理
+
+更新已有服务器时，将新版 `deploy-image.sh` 和 `scripts/cleanup-flyreq-images.py` 一起上传到原部署目录。每次部署通过健康检查后自动清理本机的 FlyReq 历史镜像。默认保留当前镜像和最近 3 个历史镜像，同时保留最近 7 天内的镜像。退出使用的健康镜像会添加带时间的本地回滚标签，7 天保留期从替换时计算。接入清理前的历史镜像按构建时间计算。
+
+正在运行或已停止容器引用的镜像、`.release/images` 中的两次健康镜像、时间无法确认的镜像以及带其他用途标签的镜像都会受到保护。清理与部署共用同一把锁。自动清理失败时会输出警告，部署结果按健康检查结果记录。
+
+在原部署目录执行手动预览或清理：
+
+```bash
+cd /data/flyreq-image-studio
+bash deploy-image.sh cleanup
+bash deploy-image.sh cleanup --apply
+```
+
+部署脚本从当前终端环境读取清理设置。需要调整时，在运行部署或清理命令前导出这些变量：
+
+```bash
+export KEEP_ROLLBACK_IMAGES=3
+export IMAGE_MIN_AGE_DAYS=7
+export AUTO_CLEANUP_IMAGES=1
+```
+
+`KEEP_ROLLBACK_IMAGES` 与 `IMAGE_MIN_AGE_DAYS` 均须为大于等于 1 的整数。`AUTO_CLEANUP_IMAGES=0` 可关闭部署后的自动清理，手动命令仍可使用。`bash deploy-image.sh status` 可查看当前设置。使用自定义镜像仓库时，通过 `FLYREQ_IMAGE_REPOSITORY` 设置与部署一致的仓库地址。
 
 ## 4. 配置 Nginx 和 HTTPS
 

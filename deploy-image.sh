@@ -12,12 +12,27 @@ action=${1:-status}
 case "$action" in
   deploy) [[ $# -eq 2 ]] || { echo 'Usage: bash deploy-image.sh deploy IMAGE@sha256:DIGEST' >&2; exit 2; } ;;
   rollback|status) [[ $# -le 1 ]] || { echo "Usage: bash deploy-image.sh $action" >&2; exit 2; } ;;
-  *) echo 'Usage: bash deploy-image.sh deploy IMAGE@sha256:DIGEST | rollback | status' >&2; exit 2 ;;
+  cleanup) [[ $# -eq 1 || ( $# -eq 2 && "$2" == --apply ) ]] || { echo 'Usage: bash deploy-image.sh cleanup [--apply]' >&2; exit 2; } ;;
+  *) echo 'Usage: bash deploy-image.sh deploy IMAGE@sha256:DIGEST | rollback | status | cleanup [--apply]' >&2; exit 2 ;;
 esac
 
 mkdir -p -- "$state_dir"
 exec 9>"$state_dir/deploy.lock"
 flock -n 9 || { echo 'Another FlyReq deployment is running.' >&2; exit 1; }
+
+# 根据环境变量和可选的 --apply 参数预览或清理镜像，返回清理程序的退出状态。
+cleanup_images() {
+  command -v python3 >/dev/null || { echo 'Image cleanup requires Python 3.10+.' >&2; return 1; }
+  FLYREQ_IMAGE_REPOSITORY="$repository" python3 scripts/cleanup-flyreq-images.py \
+    --app-dir "$PWD" \
+    --keep "${KEEP_ROLLBACK_IMAGES:-3}" \
+    --min-age-days "${IMAGE_MIN_AGE_DAYS:-7}" "$@"
+}
+
+if [[ "$action" == cleanup ]]; then
+  cleanup_images "${@:2}"
+  exit 0
+fi
 
 current=''
 previous=''
@@ -35,6 +50,7 @@ if [[ "$action" == status ]]; then
     echo 'No FlyReq container exists.'
   fi
   printf 'Last healthy image: %s\nPrevious healthy image: %s\n' "${current:-none}" "${previous:-none}"
+  printf 'Local cleanup: keep=%s, minimum-age=%sd, automatic=%s\n' "${KEEP_ROLLBACK_IMAGES:-3}" "${IMAGE_MIN_AGE_DAYS:-7}" "${AUTO_CLEANUP_IMAGES:-1}"
   exit 0
 fi
 
@@ -81,6 +97,17 @@ image_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tar
   exit 1
 }
 
+# 为退出使用的健康镜像添加时间标签，保留期从本次替换开始计算。
+# 已有部署的状态文件仍使用原来的 digest 格式，回滚流程继续通过原引用定位镜像。
+if [[ -n "$current" && "$target" != "$current" ]]; then
+  if current_id=$(docker image inspect --format '{{.Id}}' "$current" 2>/dev/null); then
+    target_id=$(docker image inspect --format '{{.Id}}' "$target")
+    if [[ "$current_id" != "$target_id" ]]; then
+      docker tag "$current_id" "flyreq-image-studio-local-rollback:$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
+    fi
+  fi
+fi
+
 # 等待健康检查成功后原子更新状态，失败时保留两次成功部署的镜像引用。
 if [[ "$target" != "$current" ]]; then
   previous=$current
@@ -95,3 +122,8 @@ if ! "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeo
 fi
 mv -f -- "$pending" "$state_file"
 printf 'Healthy image: %s\n' "$target"
+if [[ "$action" == deploy && "${AUTO_CLEANUP_IMAGES:-1}" == 1 ]]; then
+  if ! cleanup_images --apply; then
+    echo 'Warning: image cleanup did not finish. The application deployment is healthy.' >&2
+  fi
+fi
