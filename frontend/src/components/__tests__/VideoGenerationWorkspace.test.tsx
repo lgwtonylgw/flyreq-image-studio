@@ -1024,7 +1024,7 @@ describe('VideoGenerationWorkspace', () => {
     expect(screen.getByLabelText('Height')).toHaveValue('1280');
   });
 
-  it('提交自定义清晰度时保持尺寸、任务历史和请求参数一致', async () => {
+  it('提交 H3 自定义清晰度时使用对齐画布并保持任务历史和请求参数一致', async () => {
     const registry = loadRegistry();
     registry.videoModels[0].protocol = 'new-api';
     registry.videoModels[0].modelId = 'minimax-h3-base-fast';
@@ -1042,7 +1042,7 @@ describe('VideoGenerationWorkspace', () => {
 
     fireEvent.change(screen.getByPlaceholderText('144-4320'), { target: { value: '768' } });
     fireEvent.click(screen.getAllByRole('button', { name: '16:9' })[0]);
-    expect(screen.getByLabelText('Width')).toHaveValue('1366');
+    expect(screen.getByLabelText('Width')).toHaveValue('1344');
     expect(screen.getByLabelText('Height')).toHaveValue('768');
     fireEvent.change(screen.getByPlaceholderText('Describe the scene, motion, camera, pacing, and sound you want…'), { target: { value: 'Waves' } });
     fireEvent.click(screen.getByTitle('Generate video'));
@@ -1051,9 +1051,9 @@ describe('VideoGenerationWorkspace', () => {
     const request = fetchMock.mock.calls[0][1] as RequestInit;
     const body = request.body as FormData;
     expect(body.get('resolution')).toBe('768');
-    expect(body.get('size')).toBe('1366x768');
+    expect(body.get('size')).toBe('1344x768');
     const jobs = JSON.parse(localStorage.getItem('flyreq-video-jobs') || '[]');
-    expect(jobs[0]).toEqual(expect.objectContaining({ resolution: 768, videoSize: '1366x768' }));
+    expect(jobs[0]).toEqual(expect.objectContaining({ resolution: 768, videoSize: '1344x768' }));
   });
 
   it('阻止无效的自定义清晰度回退到预设后提交', async () => {

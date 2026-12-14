@@ -62,6 +62,7 @@ import { requireDefaultConfiguredTextModel } from '@/lib/model-endpoints';
 import { prepareUploadImage } from '@/lib/upload-image-cache';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/components/LanguageProvider';
+import { AssetFolders } from './AssetFolders';
 
 interface AssetsWorkspaceProps {
   wideMode?: boolean;
@@ -310,6 +311,7 @@ export function AssetsWorkspace({ wideMode = false, active = true }: AssetsWorks
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [folderAssetIds, setFolderAssetIds] = useState<Set<string> | null>(null);
   const debouncedQuery = useDebouncedValue(query, 180);
   const [selectedTag, setSelectedTag] = useState('');
   const [selectedSource, setSelectedSource] = useState('');
@@ -362,7 +364,7 @@ export function AssetsWorkspace({ wideMode = false, active = true }: AssetsWorks
   }, [sort, viewSize]);
 
   const filteredAssets = useMemo(() => {
-    const filtered = assets.filter(asset => matchesAsset(asset, debouncedQuery, selectedTag, selectedSource, selectedKind));
+    const filtered = assets.filter(asset => (!folderAssetIds || folderAssetIds.has(asset.id)) && matchesAsset(asset, debouncedQuery, selectedTag, selectedSource, selectedKind));
     if (sort === 'oldest') {
       return filtered.sort((a, b) => a.createdAt - b.createdAt);
     }
@@ -370,7 +372,7 @@ export function AssetsWorkspace({ wideMode = false, active = true }: AssetsWorks
       return filtered.sort((a, b) => (b.lastUsedAt || b.updatedAt || b.createdAt) - (a.lastUsedAt || a.updatedAt || a.createdAt));
     }
     return filtered.sort((a, b) => b.createdAt - a.createdAt);
-  }, [assets, debouncedQuery, selectedKind, selectedSource, selectedTag, sort]);
+  }, [assets, debouncedQuery, selectedKind, selectedSource, selectedTag, sort, folderAssetIds]);
 
   const visibleAssets = useMemo(() => filteredAssets.slice(0, visibleCount), [filteredAssets, visibleCount]);
   useEffect(() => {
@@ -695,6 +697,7 @@ export function AssetsWorkspace({ wideMode = false, active = true }: AssetsWorks
 
   return (
     <section className={cn('min-w-0 space-y-4 overflow-hidden', wideMode && 'xl:flex xl:h-full xl:min-h-0 xl:flex-col')}>
+      <AssetFolders selectedIds={[...selectedAssetIds]} onFilter={setFolderAssetIds} onError={message => dispatchImageActionToast(message, 'error')} />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h3 className="text-base font-medium text-foreground">{t('assets.title')}</h3>

@@ -1,7 +1,10 @@
 import type { PromptGalleryData, PromptGalleryItem, PromptGallerySection } from '@/lib/prompt-gallery-types';
+import localforage from 'localforage';
+import { LOCAL_FORAGE, LOCAL_STORAGE_KEYS } from './storage-contract';
 
 export interface PromptDataSource {
   name: string;
+  label?: string;
   url: string;
   sourceUrl: string;
   type: string;
@@ -11,6 +14,102 @@ export interface PromptDataSource {
 }
 
 export type PromptWithKey = PromptGalleryItem & { uniqueKey: string };
+
+export type PromptSourcePreferences = { custom: PromptDataSource[]; disabled: string[]; intervalHours: number };
+export type PromptSourceCache = { signature: string; prompts: PromptWithKey[]; updatedAt: string; attemptedAt?: string; error?: string };
+const promptCache = localforage.createInstance(LOCAL_FORAGE.promptCache);
+const pendingSources = new Map<string, Promise<PromptSourceCache>>();
+export const PROMPT_SOURCES_UPDATED_EVENT = 'flyreq-prompt-sources-updated';
+
+/** 读取来源配置，无输入，返回自定义来源、停用项和刷新周期。 */
+export function loadPromptSourcePreferences(): PromptSourcePreferences {
+  try {
+    const data = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.promptSources) || '{}');
+    return {
+      custom: Array.isArray(data.custom) ? data.custom.filter((item: PromptDataSource) => item && typeof item.name === 'string' && typeof item.url === 'string') : [],
+      disabled: Array.isArray(data.disabled) ? data.disabled.filter((item: unknown) => typeof item === 'string') : [],
+      intervalHours: typeof data.intervalHours === 'number' && data.intervalHours >= 1 ? data.intervalHours : 24,
+    };
+  } catch { return { custom: [], disabled: [], intervalHours: 24 }; }
+}
+
+/** 保存来源配置，输入已校验偏好，返回写入状态并通知列表刷新。 */
+export function savePromptSourcePreferences(value: PromptSourcePreferences): void {
+  localStorage.setItem(LOCAL_STORAGE_KEYS.promptSources, JSON.stringify(value));
+  window.dispatchEvent(new Event(PROMPT_SOURCES_UPDATED_EVENT));
+}
+
+/** 返回内置及自定义来源，无输入，输出完整来源列表。 */
+export function listPromptSources(): PromptDataSource[] {
+  return [...PROMPT_DATA_SOURCES, ...loadPromptSourcePreferences().custom];
+}
+
+/** 读取来源上次成功结果和状态，输入来源标识，返回缓存或空值。 */
+export function getPromptSourceCache(name: string): Promise<PromptSourceCache | null> {
+  return promptCache.getItem(name);
+}
+
+/** 校验并转换标准 JSON，输入载荷和来源，返回含稳定引用键的提示词数组。 */
+function parseStandardSource(data: unknown, source: PromptDataSource): PromptWithKey[] {
+  if (data && typeof data === 'object' && 'sections' in data) return parseNanobanana(data, source);
+  const items = Array.isArray(data) ? data : data && typeof data === 'object' && 'prompts' in data ? data.prompts : null;
+  if (!Array.isArray(items)) throw new Error('Expected an array of prompts or {prompts: []}');
+  const seen = new Set<string>();
+  const prompts = items.flatMap((item, index) => {
+    if (!item || typeof item.title !== 'string') return [];
+    const content = typeof item.prompt === 'string' ? item.prompt : item.content;
+    if (typeof content !== 'string' || !item.title.trim() || !content.trim()) return [];
+    const id = String(item.id ?? index);
+    if (seen.has(id)) return [];
+    seen.add(id);
+    const tags = Array.isArray(item.tags) ? item.tags.filter((tag: unknown) => typeof tag === 'string') : [];
+    const urls = [...(Array.isArray(item.images) ? item.images : []), item.coverUrl, ...(Array.isArray(item.referenceImageUrls) ? item.referenceImageUrls : [])];
+    const images = [...new Set(urls.map(url => promptSourceUrl(url, source.url)).filter(Boolean))];
+    return [{ id, title: item.title, content, images, tags, contributor: String(item.author || item.contributor || ''), notes: String(item.description || item.notes || ''), source: source.name, sourceUrl: promptSourceUrl(item.sourceUrl, source.url) || source.sourceUrl, category: typeof item.category === 'string' ? item.category : inferCategory(item.title, content, tags), uniqueKey: `${source.name}-${id}` }];
+  });
+  if (items.length && !prompts.length) throw new Error('Each prompt requires a title and prompt content');
+  return prompts;
+}
+
+/** 解析来源文档内的链接，输入字段和来源地址，返回 HTTP 地址或空字符串。 */
+function promptSourceUrl(value: unknown, base: string): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value, base);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+
+/** 合并同一来源的并行刷新，输入来源和是否强制更新，返回缓存快照。 */
+export async function refreshPromptSource(source: PromptDataSource, force = false): Promise<PromptSourceCache> {
+  const signature = JSON.stringify(source);
+  const pending = pendingSources.get(signature);
+  if (pending) return pending;
+  const refresh = refreshSourceCache(source, force).finally(() => pendingSources.delete(signature));
+  pendingSources.set(signature, refresh);
+  return refresh;
+}
+
+/** 更新单个来源，输入来源及刷新选项，返回结果或保留同地址的最后一次成功缓存。 */
+async function refreshSourceCache(source: PromptDataSource, force: boolean): Promise<PromptSourceCache> {
+  const signature = JSON.stringify(source);
+  const previous = await getPromptSourceCache(source.name);
+  const valid = previous?.signature === signature ? previous : null;
+  const interval = loadPromptSourcePreferences().intervalHours * 3600000;
+  if (!force && valid) {
+    const age = Date.now() - Date.parse(valid.error ? valid.attemptedAt || '' : valid.updatedAt);
+    if (age < (valid.error ? Math.min(interval, 300000) : interval)) return valid;
+  }
+  let next: PromptSourceCache;
+  try {
+    const prompts = await fetchSource(source);
+    next = { signature, prompts, updatedAt: new Date().toISOString() };
+  } catch (error) {
+    next = { signature, prompts: valid?.prompts || [], updatedAt: valid?.updatedAt || '', attemptedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) };
+  }
+  if (listPromptSources().some(item => JSON.stringify(item) === signature)) await promptCache.setItem(source.name, next);
+  return next;
+}
 
 export const PROMPT_DATA_SOURCES: PromptDataSource[] = [
   {
@@ -184,7 +283,7 @@ function parseNanobanana(json: unknown, source: PromptDataSource): PromptWithKey
 async function parseGptImage2(source: PromptDataSource): Promise<PromptWithKey[]> {
   const cases: Record<string, string> = {};
   const res = await fetch(source.url);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const json = await res.json();
 
   if (source.caseFiles) {
@@ -225,7 +324,7 @@ async function parseGptImage2(source: PromptDataSource): Promise<PromptWithKey[]
 
 async function parseMarkdownAwesome(source: PromptDataSource): Promise<PromptWithKey[]> {
   const res = await fetch(source.url);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const markdown = await res.text();
   const baseURL = source.baseUrl || '';
   const prompts: PromptWithKey[] = [];
@@ -260,7 +359,7 @@ async function parseMarkdownAwesome(source: PromptDataSource): Promise<PromptWit
 
 async function parseMarkdownGpt4o(source: PromptDataSource): Promise<PromptWithKey[]> {
   const res = await fetch(source.url);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const markdown = await res.text();
   const baseURL = source.baseUrl || '';
   const prompts: PromptWithKey[] = [];
@@ -289,7 +388,7 @@ async function parseMarkdownGpt4o(source: PromptDataSource): Promise<PromptWithK
 
 async function parseMarkdownYouMind(source: PromptDataSource): Promise<PromptWithKey[]> {
   const res = await fetch(source.url);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const markdown = await res.text();
   const baseURL = source.baseUrl || '';
   const modelTag = source.modelTag || '';
@@ -335,7 +434,7 @@ interface DavidWuItem {
 
 async function parseDavidWuJson(source: PromptDataSource): Promise<PromptWithKey[]> {
   const res = await fetch(source.url);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const json = await res.json();
   if (!Array.isArray(json)) return [];
   const baseURL = source.baseUrl || '';
@@ -375,6 +474,11 @@ async function parseDavidWuJson(source: PromptDataSource): Promise<PromptWithKey
 
 function fetchSource(source: PromptDataSource): Promise<PromptWithKey[]> {
   switch (source.type) {
+    case 'standard-json':
+      return fetch(source.url, { signal: AbortSignal.timeout(30000) }).then(async response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return parseStandardSource(await response.json(), source);
+      });
     case 'nanobanana':
       return fetch(source.url)
         .then(res => res.ok ? res.json() : Promise.reject())
@@ -397,11 +501,14 @@ function fetchSource(source: PromptDataSource): Promise<PromptWithKey[]> {
 export interface FetchResult {
   prompts: PromptWithKey[];
   categories: string[];
+  sources: PromptDataSource[];
 }
 
-export async function fetchAllPromptSources(): Promise<FetchResult> {
+export async function fetchAllPromptSources(force = false): Promise<FetchResult> {
+  const preferences = loadPromptSourcePreferences();
+  const sources = listPromptSources().filter(source => !preferences.disabled.includes(source.name));
   const settled = await Promise.allSettled(
-    PROMPT_DATA_SOURCES.map(source => fetchSource(source))
+    sources.map(source => refreshPromptSource(source, force))
   );
 
   const categorySet = new Set<string>(DEFAULT_CATEGORIES.filter(c => c !== ALL_CATEGORY));
@@ -409,7 +516,7 @@ export async function fetchAllPromptSources(): Promise<FetchResult> {
 
   for (const result of settled) {
     if (result.status === 'fulfilled') {
-      for (const p of result.value) {
+      for (const p of result.value.prompts) {
         if (p.category) categorySet.add(p.category);
         prompts.push(p);
       }
@@ -419,5 +526,6 @@ export async function fetchAllPromptSources(): Promise<FetchResult> {
   return {
     prompts,
     categories: [ALL_CATEGORY, ...Array.from(categorySet)],
+    sources,
   };
 }

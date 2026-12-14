@@ -10,6 +10,7 @@ type InfiniteCanvasProps = {
   viewport: ViewportTransform;
   backgroundMode?: CanvasBackgroundMode;
   onViewportChange: (viewport: ViewportTransform) => void;
+  onViewportGestureStart?: () => void;
   onCanvasMouseDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
   onCanvasDeselect?: () => void;
   onContextMenu?: (event: React.MouseEvent) => void;
@@ -20,7 +21,7 @@ type InfiniteCanvasProps = {
 /** 浮层选择器：滚轮缩放时跳过弹窗/菜单/下拉，避免与其滚动冲突。 */
 const OVERLAY_SELECTOR = '[data-canvas-no-zoom],[role="dialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper]';
 
-export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onContextMenu, onDrop, children }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines", onViewportChange, onViewportGestureStart, onCanvasMouseDown, onCanvasDeselect, onContextMenu, onDrop, children }: InfiniteCanvasProps) {
   const theme = canvasTheme;
   const panState = useRef({
     isPanning: false,
@@ -34,6 +35,7 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
   const frameRef = useRef<number | null>(null);
   const nextViewportRef = useRef<ViewportTransform | null>(null);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
+  const wheelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     scaleRef.current = viewport.k;
@@ -42,6 +44,7 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
   useEffect(
     () => () => {
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
+      if (wheelTimer.current) clearTimeout(wheelTimer.current);
     },
     [],
   );
@@ -68,6 +71,9 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest(OVERLAY_SELECTOR)) return;
+    if (!wheelTimer.current) onViewportGestureStart?.();
+    if (wheelTimer.current) clearTimeout(wheelTimer.current);
+    wheelTimer.current = setTimeout(() => { wheelTimer.current = null; }, 250);
 
     const delta = -event.deltaY;
     const factor = Math.pow(1.1, delta / 100);
@@ -100,7 +106,8 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
       return;
     }
 
-    if (event.button === 1 || (event.button === 0 && !isSpacePressed && isBackgroundClick)) {
+    if (event.button === 1 || (event.button === 0 && isBackgroundClick)) {
+      onViewportGestureStart?.();
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
       panState.current = {

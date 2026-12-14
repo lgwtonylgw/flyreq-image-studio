@@ -1,4 +1,5 @@
 const { isVideoProtocol } = require('./video-protocol-config');
+const { normalizeH3VideoSize } = require('./video-dimensions');
 
 /**
  * 将媒体附件转换为可放入 JSON 请求的数据地址。
@@ -64,6 +65,8 @@ function formatVideoResolution(resolution) {
  * @returns {{ path: string, init: { method: string, headers: Record<string, string>, body: string | FormData } }} 上游路径和 fetch 参数。
  */
 function createVideoRequest(protocol, apiKey, request, files) {
+  // 持久化的旧任务也经过尺寸兼容转换，重启后继续提交时使用 H3 对齐画布。
+  request = { ...request, size: normalizeH3VideoSize(request.model, request.size) };
   const authorization = { Authorization: `Bearer ${apiKey}` };
   const images = files.images || [];
   const videos = files.videos || [];

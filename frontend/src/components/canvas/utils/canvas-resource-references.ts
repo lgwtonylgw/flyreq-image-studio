@@ -43,10 +43,18 @@ export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData
 }
 
 function getContextResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-  return connections
+  const sources = connections
     .filter((connection) => connection.toNodeId === nodeId)
     .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
-    .filter((node): node is CanvasNodeData => Boolean(node && isResourceNode(node)));
+    .filter((node): node is CanvasNodeData => Boolean(node));
+  const ids = new Set(sources.map(node => node.id));
+  // 连接到组时将其成员视为输入，保留节点顺序并兼容嵌套分组。
+  let previousSize = -1;
+  while (previousSize !== ids.size) {
+    previousSize = ids.size;
+    for (const node of nodes) if (node.metadata?.groupId && ids.has(node.metadata.groupId)) ids.add(node.id);
+  }
+  return nodes.filter(node => ids.has(node.id) && isResourceNode(node));
 }
 
 function getConnectedConfigResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {

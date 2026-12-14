@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, Check, ChevronDown, CircleStop, Clock3, CloudUpload, Copy, Download, FileAudio, FileImage, FileVideo, FolderPlus, Images, Info, Loader2, Maximize, RefreshCw, ScanLine, SlidersHorizontal, Sparkles, Trash2, Video, X } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
+import { ArrowUp, Check, ChevronDown, CircleStop, Clock3, CloudUpload, Copy, Download, FileAudio, FileImage, FileVideo, FolderPlus, Images, Info, Loader2, Maximize, Plus, RefreshCw, ScanLine, SlidersHorizontal, Sparkles, Trash2, Video, X } from 'lucide-react';
 import { useI18n } from '@/components/LanguageProvider';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -41,11 +41,29 @@ import { MAX_PARALLEL_COUNT, PARALLEL_COUNT_OPTIONS, type ParallelCount } from '
 import { composeEffectiveVideoPrompt } from '@/lib/video-prompt-variants';
 import { getModelCatalogCache, MODEL_CATALOG_CACHE_UPDATED_EVENT, saveModelCatalogCache } from '@/lib/model-catalog-cache';
 import { fetchRemoteModels } from '@/lib/flyreq-task-client';
+import { normalizeH3VideoSize } from '../../../backend/video-dimensions';
 
 interface VideoGenerationWorkspaceProps {
+  creationSessionId?: string;
+  initialDraft?: { prompt: string; images: File[]; videos: File[]; audios: File[] };
+  onInsertVideo?: (blob: Blob, job: StoredVideoJob) => Promise<void>;
   wideMode?: boolean;
   onConfigureApiKey: () => void;
   showToast: (message: string, type: 'success' | 'error' | 'info') => void;
+}
+
+const VideoJobHistory = createContext<{ jobs: StoredVideoJob[]; setJobs: Dispatch<SetStateAction<StoredVideoJob[]>> } | null>(null);
+
+/** 读取共享视频历史，无输入，返回任务列表。 */
+export function useSharedVideoJobs(): StoredVideoJob[] {
+  return useContext(VideoJobHistory)?.jobs || [];
+}
+
+/** 让主工作台和画布对话框使用同一份视频历史，输入工作区内容，返回任务状态提供器。 */
+export function VideoJobHistoryProvider({ children }: { children: ReactNode }) {
+  const [jobs, setJobs] = useState(loadVideoJobs);
+  const value = useMemo(() => ({ jobs, setJobs }), [jobs]);
+  return <VideoJobHistory.Provider value={value}>{children}</VideoJobHistory.Provider>;
 }
 
 interface MediaAttachmentTileProps {
@@ -404,7 +422,7 @@ function getVideoJobApiModelId(job: StoredVideoJob, models: VideoModelConfig[]):
  * @param props 宽屏状态、设置入口和全局提示回调。
  * @returns 响应式视频工作台。
  */
-export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, showToast }: VideoGenerationWorkspaceProps) {
+export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, showToast, initialDraft, onInsertVideo, creationSessionId }: VideoGenerationWorkspaceProps) {
   const { locale, t } = useI18n();
   const config = useMemo(() => getVideoWorkspaceConfig(), []);
   const initialVideoSize = config.sizes[0] || '1280x720';
@@ -413,12 +431,12 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
   const [modelId, setModelId] = useState('');
   const [remoteModelId, setRemoteModelId] = useState('');
   const [refreshingModels, setRefreshingModels] = useState(false);
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPrompt] = useState(initialDraft?.prompt || '');
   // 移动端默认收起参数区以节省首屏空间，桌面端默认展开并允许用户主动切换。
   const [parametersExpanded, setParametersExpanded] = useState(() => typeof window === 'undefined' || typeof window.matchMedia !== 'function' || !window.matchMedia('(max-width: 767px)').matches);
-  const [referenceImages, setReferenceImages] = useState<File[]>([]);
-  const [referenceVideos, setReferenceVideos] = useState<File[]>([]);
-  const [referenceAudios, setReferenceAudios] = useState<File[]>([]);
+  const [referenceImages, setReferenceImages] = useState<File[]>(initialDraft?.images || []);
+  const [referenceVideos, setReferenceVideos] = useState<File[]>(initialDraft?.videos || []);
+  const [referenceAudios, setReferenceAudios] = useState<File[]>(initialDraft?.audios || []);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [mediaAssetPickerOpen, setMediaAssetPickerOpen] = useState(false);
   const [resolution, setResolution] = useState(config.resolutions[0] || 720);
@@ -439,7 +457,12 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
   const [customSeconds, setCustomSeconds] = useState('');
   const [durationMode, setDurationMode] = useState<'preset' | 'custom'>('preset');
   const [, setCatalogVersion] = useState(0);
-  const [jobs, setJobs] = useState<StoredVideoJob[]>(() => loadVideoJobs());
+  const sharedHistory = useContext(VideoJobHistory);
+  const [localJobs, setLocalJobs] = useState(() => sharedHistory ? [] : loadVideoJobs());
+  const { jobs, setJobs } = sharedHistory || { jobs: localJobs, setJobs: setLocalJobs };
+  const visibleJobs = creationSessionId ? jobs.filter(job => job.creationSessionId === creationSessionId) : jobs;
+  const ownsHistory = !sharedHistory || !onInsertVideo;
+  const referenceInputPrefix = useId();
   const [copiedPromptJobId, setCopiedPromptJobId] = useState<string | null>(null);
   const [durationNowMs, setDurationNowMs] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
@@ -690,11 +713,13 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
       for (const controller of transferAbortControllers.values()) controller.abort();
       transferAbortControllers.clear();
       // 第三步释放历史任务创建的对象 URL；IndexedDB 中的原始 Blob 保持不变，可在下次进入时重新恢复。
-      for (const job of jobsRef.current) {
-        if (job.videoUrl?.startsWith('blob:')) URL.revokeObjectURL(job.videoUrl);
+      if (ownsHistory) {
+        for (const job of jobsRef.current) {
+          if (job.videoUrl?.startsWith('blob:')) URL.revokeObjectURL(job.videoUrl);
+        }
       }
     };
-  }, []);
+  }, [ownsHistory]);
 
   useEffect(() => {
     /** 从本地注册表同步视频模型列表和默认模型。 */
@@ -719,9 +744,10 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     return () => window.removeEventListener(MODEL_CATALOG_CACHE_UPDATED_EVENT, handleCatalogUpdate);
   }, []);
 
-  useEffect(() => { saveVideoJobs(jobs); }, [jobs]);
+  useEffect(() => { if (ownsHistory) saveVideoJobs(jobs); }, [jobs, ownsHistory]);
 
   useEffect(() => {
+    if (!ownsHistory) return;
     let cancelled = false;
     const pendingRestore = jobs.filter(job => job.cached && !job.videoUrl);
     if (pendingRestore.length === 0) return;
@@ -760,7 +786,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
         }));
       });
     return () => { cancelled = true; };
-  }, [jobs, t]);
+  }, [jobs, ownsHistory, setJobs, t]);
 
   /**
    * 查询所有未结束任务，并在完成后缓存视频结果。
@@ -816,7 +842,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
         synchronizingVideoJobIdsRef.current.delete(job.id);
       }
     }));
-  }, [invalidateVideoBlobCache, jobs, showToast, t]);
+  }, [invalidateVideoBlobCache, jobs, setJobs, showToast, t]);
 
   /**
    * 处理视频元素播放失败，首次失败自动清理坏缓存并切换到服务端文件。
@@ -845,7 +871,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
         : item));
     }
     setVideoPlaybackStates(current => ({ ...current, [jobId]: 'error' }));
-  }, [invalidateVideoBlobCache]);
+  }, [invalidateVideoBlobCache, setJobs]);
 
   /**
    * 记录视频已具备播放条件，并清除本次自动恢复标记。
@@ -875,7 +901,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     setJobs(current => current.map(item => item.id === job.id
       ? { ...item, videoUrl: appendVideoRetryToken(sourceUrl), videoSourceUrl: sourceUrl, cached: false }
       : item));
-  }, [invalidateVideoBlobCache]);
+  }, [invalidateVideoBlobCache, setJobs]);
 
   /**
    * 下载完整视频并同步修复页面播放器，避免下载成功后仍停留在坏资源。
@@ -963,7 +989,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
         });
       }
     }
-  }, [invalidateVideoBlobCache, showToast, t]);
+  }, [invalidateVideoBlobCache, setJobs, showToast, t]);
 
   /** 将已完成的视频任务保存为素材库视频，优先复用本地缓存。 */
   const handleSaveVideoToAssets = useCallback(async (job: StoredVideoJob): Promise<void> => {
@@ -981,10 +1007,21 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
   }, [showToast, t]);
 
   useEffect(() => {
-    if (!jobs.some(job => job.status === '排队中' || job.status === 'processing')) return;
+    if (!ownsHistory || !jobs.some(job => job.status === '排队中' || job.status === 'processing')) return;
     const timer = window.setInterval(() => void refreshPendingJobs(), 5000);
     return () => window.clearInterval(timer);
-  }, [jobs, refreshPendingJobs]);
+  }, [jobs, ownsHistory, refreshPendingJobs]);
+
+  /** 读取完成的视频文件并插入画布，输入任务，返回插入完成状态。 */
+  async function insertVideo(job: StoredVideoJob) {
+    const source = job.videoUrl || getVideoJobSourceUrl(job);
+    if (!onInsertVideo || !source) return;
+    try {
+      await onInsertVideo(await fetchVideoBlob(source), job);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : t('canvas.mediaUnavailable'), 'error');
+    }
+  }
 
   /**
    * 按 MIME 类型分类、校验并添加用户选择或拖入的参考媒体。
@@ -1129,7 +1166,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     setSizeAspectRatio(ratio);
     if (protocolProfile.parameters.aspectRatio.values.includes(ratio)) setAspectRatio(ratio);
     if (sizeCapability.allowCustom) {
-      const dimensions = getVideoDimensionsForAspectRatio(ratio, resolutionValue);
+      const dimensions = normalizeH3VideoSize(requestModel ? getResolvedVideoModelId(requestModel) : '', getVideoDimensionsForAspectRatio(ratio, resolutionValue));
       const parsed = getVideoSizeDimensions(dimensions);
       if (!parsed.width || !parsed.height) return;
       setVideoSize(dimensions);
@@ -1146,7 +1183,21 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
       setCustomHeight(dimensions.height);
       setSizeMode('preset');
     }
-  }, [protocolProfile.parameters.aspectRatio.values, sizeCapability.allowCustom, sizeCapability.values]);
+  }, [protocolProfile.parameters.aspectRatio.values, requestModel, sizeCapability.allowCustom, sizeCapability.values]);
+  // 切换到 H3 模型及恢复旧任务时，同步修正尺寸输入框与实际提交尺寸。
+  useEffect(() => {
+    const currentSize = sizeMode === 'custom' ? `${customWidth}x${customHeight}` : videoSize;
+    const normalizedSize = normalizeH3VideoSize(requestModel ? getResolvedVideoModelId(requestModel) : '', currentSize);
+    if (normalizedSize === currentSize || sizeMode === 'reference') return;
+    const dimensions = getVideoSizeDimensions(normalizedSize);
+    const frame = requestAnimationFrame(() => {
+      setVideoSize(normalizedSize);
+      setCustomWidth(dimensions.width);
+      setCustomHeight(dimensions.height);
+      setSizeMode('custom');
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [customHeight, customWidth, requestModel, sizeMode, videoSize]);
   const sizeAspectRatioOptions = useMemo(
     () => sizeCapability.allowCustom
       ? [...VIDEO_ASPECT_RATIO_OPTIONS]
@@ -1157,11 +1208,12 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     () => protocolProfile.parameters.aspectRatio.values.filter(isCommonVideoAspectRatio),
     [protocolProfile.parameters.aspectRatio.values],
   );
-  const activeVideoSize = sizeMode === 'custom'
+  const requestedVideoSize = sizeMode === 'custom'
     ? `${customWidth}x${customHeight}`
     : sizeMode === 'reference'
       ? referenceImageSize
       : (sizeCapability.values.includes(videoSize) ? videoSize : (sizeCapability.values[0] || 'auto'));
+  const activeVideoSize = normalizeH3VideoSize(requestModel ? getResolvedVideoModelId(requestModel) : '', requestedVideoSize);
   const activeAspectRatio = protocolAspectRatioOptions.some(value => value === aspectRatio)
     ? aspectRatio
     : (protocolAspectRatioOptions[0] || '');
@@ -1214,6 +1266,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     };
     const batchCreatedAt = new Date().toISOString();
     const batchJobs: StoredVideoJob[] = Array.from({ length: parallelCount }, (_, batchIndex) => ({
+      creationSessionId,
       id: generateModelId('video_job'),
       batchId,
       batchIndex: batchId ? batchIndex : undefined,
@@ -1278,7 +1331,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     } finally {
       setSubmitting(false);
     }
-  }, [activeAspectRatio, activeAspectRatioValid, activeDurationValid, activeProtocolResolution, activeReferenceAudiosValid, activeReferenceImageCountValid, activeReferenceImageMimeTypesValid, activeReferenceVideosValid, activeResolutionValid, activeSeconds, activeVideoSize, activeVideoSizeValid, maxReferenceImages, onConfigureApiKey, parallelCount, prompt, referenceAudios, referenceImages, requestModel, selectedModel, referenceVideos, showToast, submitPromptVariants, t]);
+  }, [activeAspectRatio, activeAspectRatioValid, activeDurationValid, activeProtocolResolution, activeReferenceAudiosValid, activeReferenceImageCountValid, activeReferenceImageMimeTypesValid, activeReferenceVideosValid, activeResolutionValid, activeSeconds, activeVideoSize, activeVideoSizeValid, creationSessionId, maxReferenceImages, onConfigureApiKey, parallelCount, prompt, referenceAudios, referenceImages, requestModel, selectedModel, referenceVideos, setJobs, showToast, submitPromptVariants, t]);
 
   /**
    * 使用默认文本模型流式优化当前视频提示词。
@@ -1379,7 +1432,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
       }
     }
     setJobs(current => current.filter(item => item.id !== job.id));
-  }, [invalidateVideoBlobCache]);
+  }, [invalidateVideoBlobCache, setJobs]);
 
   /**
    * 将视频任务实际发送给上游的完整提示词复制到系统剪贴板。
@@ -1432,7 +1485,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
         return next;
       });
     }
-  }, [cancellingTaskIds, showToast, t]);
+  }, [cancellingTaskIds, setJobs, showToast, t]);
 
   /**
    * 将历史任务参数和已缓存的参考素材完整恢复到表单。
@@ -1473,7 +1526,8 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
       setResolution(job.resolution);
       setVideoSize(job.videoSize);
       const restoredDimensions = getVideoSizeDimensions(job.videoSize);
-      const restoredSizeRatio = getVideoSizeAspectRatio(job.videoSize);
+      // 模型对齐后的尺寸比例存在偏差，恢复任务时优先使用保存的画幅选择。
+      const restoredSizeRatio = job.aspectRatio || getVideoSizeAspectRatio(job.videoSize);
       setCustomWidth(restoredDimensions.width);
       setCustomHeight(restoredDimensions.height);
       setSizeAspectRatio(isCommonVideoAspectRatio(restoredSizeRatio) ? restoredSizeRatio : '16:9');
@@ -1554,17 +1608,17 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
                       <span className="text-sm font-medium">{t('video.referenceMediaOptional')}</span>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
-                    <label htmlFor="image-reference-input" className={cn('group flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-1.5 text-center hover:bg-primary/10', maxReferenceImages === 0 && 'pointer-events-none opacity-40')}>
+                    <label htmlFor={`${referenceInputPrefix}-image`} className={cn('group flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-1.5 text-center hover:bg-primary/10', maxReferenceImages === 0 && 'pointer-events-none opacity-40')}>
                       <FileImage className="size-5 text-muted-foreground transition-colors group-hover:text-primary" />
                       <span className="max-w-full truncate text-xs font-medium sm:text-sm">{t('video.addImage')}</span>
                       <span className="text-[10px] text-muted-foreground">{t('video.attachmentCount', { count: referenceImages.length, max: maxReferenceImages })}</span>
                     </label>
-                    <label htmlFor="video-reference-input" className={cn('group flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-1.5 text-center hover:bg-primary/10', maxReferenceVideos === 0 && 'pointer-events-none opacity-40')}>
+                    <label htmlFor={`${referenceInputPrefix}-video`} className={cn('group flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-1.5 text-center hover:bg-primary/10', maxReferenceVideos === 0 && 'pointer-events-none opacity-40')}>
                       <FileVideo className="size-5 text-muted-foreground transition-colors group-hover:text-primary" />
                       <span className="max-w-full truncate text-xs font-medium sm:text-sm">{t('video.addVideo')}</span>
                       <span className="text-[10px] text-muted-foreground">{t('video.attachmentCount', { count: referenceVideos.length, max: maxReferenceVideos })}</span>
                     </label>
-                    <label htmlFor="audio-reference-input" className={cn('group flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-1.5 text-center hover:bg-primary/10', maxReferenceAudios === 0 && 'pointer-events-none opacity-40')}>
+                    <label htmlFor={`${referenceInputPrefix}-audio`} className={cn('group flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-1.5 text-center hover:bg-primary/10', maxReferenceAudios === 0 && 'pointer-events-none opacity-40')}>
                       <FileAudio className="size-5 text-muted-foreground transition-colors group-hover:text-primary" />
                       <span className="max-w-full truncate text-xs font-medium sm:text-sm">{t('video.addAudio')}</span>
                       <span className="text-[10px] text-muted-foreground">{t('video.attachmentCount', { count: referenceAudios.length, max: maxReferenceAudios })}</span>
@@ -1743,16 +1797,16 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
                 <Button type="button" variant="outline" size="icon" onClick={handleClearDraft} disabled={!canClear} title={t('workbench.clearDraft')}><X className="size-5" /></Button>
                 <Button type="button" size="icon" onClick={() => void handleSubmit()} disabled={!canSubmit} title={models.length === 0 ? t('video.configureVideoModel') : t('video.generate')}>{submitting ? <Loader2 className="size-5 animate-spin" /> : <ArrowUp className="size-5" />}</Button>
               </div>
-              <input id="image-reference-input" hidden type="file" accept={protocolProfile.references.imageMimeTypes.join(',')} multiple onChange={event => { addReferenceFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
-              <input id="video-reference-input" hidden type="file" accept={protocolProfile.references.videoMimeTypes.join(',')} multiple onChange={event => { addReferenceFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
-              <input id="audio-reference-input" hidden type="file" accept={protocolProfile.references.audioMimeTypes.join(',')} multiple onChange={event => { addReferenceFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
+              <input id={`${referenceInputPrefix}-image`} hidden type="file" accept={protocolProfile.references.imageMimeTypes.join(',')} multiple onChange={event => { addReferenceFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
+              <input id={`${referenceInputPrefix}-video`} hidden type="file" accept={protocolProfile.references.videoMimeTypes.join(',')} multiple onChange={event => { addReferenceFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
+              <input id={`${referenceInputPrefix}-audio`} hidden type="file" accept={protocolProfile.references.audioMimeTypes.join(',')} multiple onChange={event => { addReferenceFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
           </>
         </div>
       </section>
 
       <section className={cn('min-h-80 rounded-lg border bg-muted/20 p-3 sm:p-4', wideMode && 'xl:h-full xl:overflow-y-auto')}>
-        <div className="mb-4 flex items-center justify-between"><h2 className="font-semibold">{t('video.history')}</h2><span className="text-xs text-muted-foreground">{jobs.length}</span></div>
-        {jobs.length === 0 ? <div className="flex min-h-64 items-center justify-center text-sm text-muted-foreground">{t('video.emptyHistory')}</div> : <div className="space-y-3">{jobs.map(job => (
+        <div className="mb-4 flex items-center justify-between"><h2 className="font-semibold">{t('video.history')}</h2><span className="text-xs text-muted-foreground">{visibleJobs.length}</span></div>
+        {visibleJobs.length === 0 ? <div className="flex min-h-64 items-center justify-center text-sm text-muted-foreground">{t('video.emptyHistory')}</div> : <div className="space-y-3">{visibleJobs.map(job => (
           <article key={job.id} className="overflow-hidden rounded-lg border bg-card">
             {job.status === 'completed' && (job.videoUrl || (getVideoJobSourceUrl(job) && !job.cached)) ? <div className="relative">
               <video
@@ -1796,6 +1850,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
               <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">{job.aspectRatio && <span>{job.aspectRatio}</span>}<span>{t('video.createdAt', { time: formatJobTime(job.createdAt, locale) })}</span></div>
               {job.error && <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive">{job.error}</p>}
               <div className="flex flex-wrap gap-2">
+                {onInsertVideo && job.status === 'completed' && (job.videoUrl || getVideoJobSourceUrl(job)) && <Button variant="outline" size="sm" onClick={() => void insertVideo(job)}><Plus className="size-4" />{t('canvas.insert')}</Button>}
                 {job.status === 'completed' && (job.videoUrl || (getVideoJobSourceUrl(job) && !job.cached)) && <Button variant="outline" size="sm" className="gap-2" disabled={downloadingVideoJobIds.has(job.id)} onClick={() => void handleDownloadVideo(job)}>{downloadingVideoJobIds.has(job.id) ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}{t('video.download')}</Button>}
                 {job.status === 'completed' && (job.videoUrl || getVideoJobSourceUrl(job)) && <Button variant="outline" size="sm" className="gap-2" onClick={() => void handleSaveVideoToAssets(job)}><FolderPlus className="size-4" />{t('task.saveToAssets')}</Button>}
                 {job.status === 'completed' && videoPlaybackStates[job.id] === 'error' && getVideoJobSourceUrl(job) && <Button variant="outline" size="sm" className="gap-2" onClick={() => handleReloadVideo(job)}><RefreshCw className="size-4" />{t('video.reload')}</Button>}

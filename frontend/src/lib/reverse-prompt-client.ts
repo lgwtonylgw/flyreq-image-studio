@@ -1,3 +1,4 @@
+import { fetchTextModel } from '@/lib/call-scripts/text-request';
 // 反推提示词的前端直连流式客户端
 // 根据模型分发：
 //   - gpt-5.4-mini          → POST /v1/responses          （OpenAI Responses API + reasoning.high）
@@ -100,7 +101,7 @@ async function streamOpenAiResponses(
     ],
   };
 
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -233,7 +234,7 @@ async function streamGeminiGenerateContent(
     },
   };
 
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

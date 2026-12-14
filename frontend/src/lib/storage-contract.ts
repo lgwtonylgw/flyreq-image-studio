@@ -60,6 +60,10 @@ export const LOCAL_STORAGE_KEYS = {
   imageToImageSettings: 'flyreq-i2i-settings',
   reversePromptSettings: 'flyreq-reverse-prompt-settings',
   theme: 'theme',
+  themePalettes: 'flyreq-theme-palettes',
+  creationSessions: 'flyreq-creation-sessions',
+  modelCallStats: 'flyreq-model-call-stats',
+  installedPlugins: 'flyreq-installed-plugins',
   locale: 'flyreq-locale',
   wideMode: 'flyreq-wide-mode',
   navigationCollapsed: 'flyreq-navigation-collapsed',
@@ -73,6 +77,12 @@ export const LOCAL_STORAGE_KEYS = {
   gifTunerMobileHintHidden: 'flyreq-gif-tuner-mobile-hint-hidden',
   videoJobs: 'flyreq-video-jobs',
   assetsSettings: 'flyreq-assets-settings',
+  assetFolders: 'flyreq-asset-folders',
+  remoteStorage: 'flyreq-remote-storage',
+  canvasSyncState: 'flyreq-canvas-sync-state',
+  audioSettings: 'flyreq-audio-settings',
+  callScripts: 'flyreq-call-scripts',
+  promptSources: 'flyreq-prompt-sources',
   canvasConfig: 'flyreq-image:canvas_config',
   canvasStoreFallback: 'flyreq-image:canvas_store',
 } as const;
@@ -86,6 +96,10 @@ export const LOCAL_STORAGE_CONTRACT: readonly LocalStorageContractEntry[] = [
   { key: LOCAL_STORAGE_KEYS.imageToImageSettings, owner: 'image-generation', backup: true },
   { key: LOCAL_STORAGE_KEYS.reversePromptSettings, owner: 'reverse-prompt', backup: true },
   { key: LOCAL_STORAGE_KEYS.theme, owner: 'platform', backup: true },
+  { key: LOCAL_STORAGE_KEYS.themePalettes, owner: 'platform', backup: true },
+  { key: LOCAL_STORAGE_KEYS.creationSessions, owner: 'platform', backup: true },
+  { key: LOCAL_STORAGE_KEYS.modelCallStats, owner: 'models', backup: true },
+  { key: LOCAL_STORAGE_KEYS.installedPlugins, owner: 'platform', backup: false },
   { key: LOCAL_STORAGE_KEYS.locale, owner: 'platform', backup: true },
   { key: LOCAL_STORAGE_KEYS.wideMode, owner: 'platform', backup: true },
   { key: LOCAL_STORAGE_KEYS.navigationCollapsed, owner: 'platform', backup: true },
@@ -99,6 +113,12 @@ export const LOCAL_STORAGE_CONTRACT: readonly LocalStorageContractEntry[] = [
   { key: LOCAL_STORAGE_KEYS.gifTunerMobileHintHidden, owner: 'gif', backup: true },
   { key: LOCAL_STORAGE_KEYS.videoJobs, owner: 'video-generation', backup: true },
   { key: LOCAL_STORAGE_KEYS.assetsSettings, owner: 'assets', backup: true },
+  { key: LOCAL_STORAGE_KEYS.assetFolders, owner: 'assets', backup: true },
+  { key: LOCAL_STORAGE_KEYS.remoteStorage, owner: 'models', backup: true },
+  { key: LOCAL_STORAGE_KEYS.canvasSyncState, owner: 'canvas', backup: true },
+  { key: LOCAL_STORAGE_KEYS.audioSettings, owner: 'models', backup: true },
+  { key: LOCAL_STORAGE_KEYS.callScripts, owner: 'models', backup: true },
+  { key: LOCAL_STORAGE_KEYS.promptSources, owner: 'assets', backup: true },
   { key: LOCAL_STORAGE_KEYS.canvasConfig, owner: 'canvas', backup: true },
   { key: LOCAL_STORAGE_KEYS.canvasStoreFallback, owner: 'canvas', backup: true },
 ];
@@ -168,6 +188,19 @@ export const INDEXED_DB = {
 export const INDEXED_DB_CONTRACTS: readonly IndexedDbContract[] = Object.values(INDEXED_DB);
 
 export const LOCAL_FORAGE = {
+  pluginData: { name: 'flyreq-image', storeName: 'plugin_data', owner: 'platform', backup: false },
+  promptCache: {
+    name: 'flyreq-image',
+    storeName: 'prompt_source_cache',
+    owner: 'assets',
+    backup: true,
+  },
+  scriptTasks: {
+    name: 'flyreq-image',
+    storeName: 'script_tasks',
+    owner: 'models',
+    backup: true,
+  },
   canvasState: {
     name: 'flyreq-image',
     storeName: 'canvas_app_state',

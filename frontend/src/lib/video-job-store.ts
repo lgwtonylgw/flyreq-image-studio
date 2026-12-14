@@ -21,6 +21,7 @@ export interface VideoReferenceMetadataGroup {
 }
 
 export interface StoredVideoJob {
+  creationSessionId?: string;
   id: string;
   serverTaskId?: string;
   /** 同一次批量提交的本地分组标识。 */

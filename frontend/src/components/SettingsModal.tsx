@@ -84,6 +84,16 @@ import { getVideoProtocolConfig } from '@/lib/video-config';
 import { appendImportedModelConfig, exportModelConfigText, importModelConfigText } from '@/lib/model-config-transfer';
 import { useBranding } from '@/components/BrandProvider';
 import { useI18n } from '@/components/LanguageProvider';
+import { StorageOverview } from '@/components/settings/StorageOverview';
+import { RemoteStorageSettings } from '@/components/settings/RemoteStorageSettings';
+import { PromptSourceSettings } from '@/components/settings/PromptSourceSettings';
+import { CallScriptSettings } from '@/components/settings/CallScriptSettings';
+import { ModelCallStats } from '@/components/settings/ModelCallStats';
+import { ThemeEditor } from '@/components/settings/ThemeEditor';
+import { LocalMcpSettings } from '@/components/settings/LocalMcpSettings';
+import { PluginMarket } from '@/components/settings/PluginMarket';
+import type { StoredJob } from '@/lib/job-store';
+import type { StoredVideoJob } from '@/lib/video-job-store';
 import { clearModelCatalogCache, getModelCatalogCache, isModelCatalogCacheStale, loadModelCatalogCache, pruneModelCatalogCache, saveModelCatalogCache } from '@/lib/model-catalog-cache';
 
 type ImageModelKeyGuide = { title?: string; description?: string; ctaLabel?: string; url?: string };
@@ -111,6 +121,8 @@ function getVideoCreateEndpoint(protocol: VideoProtocol): { method: 'POST'; path
 }
 
 interface SettingsModalProps {
+  imageJobs?: StoredJob[];
+  videoJobs?: StoredVideoJob[];
   isOpen: boolean;
   onClose: () => void;
   onApiKeyChange?: (hasKey: boolean) => void;
@@ -546,7 +558,7 @@ function getSelectedDefaultModelId<T extends { id: string }>(defaultModelId: str
   return models.some(model => model.id === defaultModelId) ? defaultModelId : (models[0]?.id || '');
 }
 
-export function SettingsModal({ isOpen, onClose, onApiKeyChange, externalModelConfig, onExternalModelConfigConsumed }: SettingsModalProps) {
+export function SettingsModal({ isOpen, onClose, onApiKeyChange, externalModelConfig, onExternalModelConfigConsumed, imageJobs = [], videoJobs = [] }: SettingsModalProps) {
   const { t } = useI18n();
   const { platformName, platformVersion, websiteUrl, repositoryUrl } = useBranding();
   const [imageModels, setImageModels] = useState<ImageModelConfig[]>([]);
@@ -1200,7 +1212,7 @@ export function SettingsModal({ isOpen, onClose, onApiKeyChange, externalModelCo
         </DialogHeader>
 
         <Tabs defaultValue="models" className="min-h-0 flex-1 gap-0">
-          <TabsList className="w-full rounded-none border-b bg-transparent h-auto p-0">
+          <TabsList className="w-full flex-wrap rounded-none border-b bg-transparent h-auto p-0">
             <TabsTrigger value="models" className="gap-2 rounded-none border-b-2 border-transparent data-active:border-primary data-active:bg-transparent data-active:shadow-none px-4 py-3">
               <ImageIcon className="w-4 h-4" />
               {t('settings.modelsTab')}
@@ -1213,6 +1225,7 @@ export function SettingsModal({ isOpen, onClose, onApiKeyChange, externalModelCo
               <Info className="w-4 h-4" />
               {t('settings.aboutTab')}
             </TabsTrigger>
+            <TabsTrigger value="tools" className="rounded-none border-b-2 border-transparent data-active:border-primary data-active:bg-transparent px-4 py-3">{t('callStats.tools')}</TabsTrigger>
           </TabsList>
 
           <TabsContent value="models" className="min-h-0 overflow-y-auto p-4 sm:p-6 mt-0 space-y-6">
@@ -1660,7 +1673,18 @@ export function SettingsModal({ isOpen, onClose, onApiKeyChange, externalModelCo
             </div>
           </TabsContent>
 
+          <TabsContent value="tools" className="min-h-0 space-y-4 overflow-y-auto p-4 sm:p-6">
+            <ModelCallStats images={imageJobs} videos={videoJobs} />
+            <ThemeEditor />
+            <LocalMcpSettings />
+            <PluginMarket />
+          </TabsContent>
+
           <TabsContent value="backup" className="min-h-0 overflow-y-auto p-4 sm:p-6 space-y-6 mt-0">
+            <StorageOverview />
+            <RemoteStorageSettings />
+            <PromptSourceSettings />
+            <CallScriptSettings />
             <div className="space-y-4">
               <div className="space-y-2">
                 <h3 className="text-base font-medium">{t('settings.backupTitle')}</h3>

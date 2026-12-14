@@ -23,6 +23,7 @@ export interface ImageDownloadProgress {
 }
 
 export interface StoredJob {
+  creationSessionId?: string;
   id: string;
   status: 'queued' | '排队中' | 'processing' | 'completed' | 'failed';
   mode: Mode;

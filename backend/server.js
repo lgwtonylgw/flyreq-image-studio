@@ -9,11 +9,14 @@ const { WebSocketServer } = require('ws');
 const Busboy = require('busboy');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
+const { proxyStorage, proxyScriptRequest } = require('./storage-proxy');
+const { handleCanvasMcp, upgradeCanvasMcp } = require('./canvas-mcp');
 const deploymentDefaults = require('./deployment-defaults.json');
 const { createXaiImagineRequestInit, getXaiImagineEndpoint } = require('./xai-imagine');
 const { flushDailyFileLogs, installDailyFileLogger, isDailyFileLogEnabled } = require('./daily-file-logger');
 const { createVideoRequest, formatVideoResolution, getCreatedVideoTaskId, getVideoDownloadHeaders, getVideoPollPath, normalizeVideoPollResult } = require('./video-protocols');
 const { isPublicVideoProtocol, isVideoProtocol, resolveVideoProtocolConfig, validateVideoProtocolReferences, validateVideoProtocolRequest } = require('./video-protocol-config');
+const { normalizeH3VideoSize } = require('./video-dimensions');
 const {
   getVideoUpstreamLogMaxChars,
   isVideoUpstreamLogEnabled,
@@ -1636,7 +1639,7 @@ async function normalizeVideoTaskPayload(fields, files) {
     modelName: String(fields.modelName || fields.model).trim().slice(0, 200),
     prompt: String(fields.prompt).trim(),
     resolution,
-    size,
+    size: normalizeH3VideoSize(String(fields.model).trim(), size),
     aspectRatio,
     seconds,
     parallelCount,
@@ -3362,6 +3365,22 @@ async function handleApi(req, res, pathname) {
   try {
     const apiPathname = pathname.replace(/\/+$/, '');
 
+    if (apiPathname === '/api/flyreq/mcp' || apiPathname === '/api/flyreq/mcp/status') {
+      await handleCanvasMcp(req, res, apiPathname, readJsonBody);
+      return true;
+    }
+
+    if (apiPathname === '/api/flyreq/script-request') {
+      await proxyScriptRequest(req, res);
+      return true;
+    }
+
+    // 存储中转输入浏览器提供的凭据与文件，输出远端响应，凭据仅用于当前请求。
+    if (req.method === 'POST' && apiPathname === '/api/flyreq/storage') {
+      await proxyStorage(req, res);
+      return true;
+    }
+
     if (req.method === 'GET' && apiPathname === '/api/flyreq/queue-status') {
       sendJson(res, 200, getQueueStats());
       return true;
@@ -3507,6 +3526,47 @@ async function handleApi(req, res, pathname) {
     }
 
     // ===== 文本 AI 代理（流式 + 非流式，OpenAI / Google 协议） =====
+    // 语音生成复用用户配置的 OpenAI 兼容渠道，返回音频字节供浏览器持久化。
+    if (req.method === 'POST' && apiPathname === '/api/flyreq/proxy/audio') {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      /** 浏览器断开时终止音频生成，无输入，返回上游取消状态。 */
+      const abortAudio = () => { if (!res.writableFinished) controller.abort(); };
+      res.on('close', abortAudio);
+      try {
+        const body = await readJsonBody(req);
+        if (!body.baseUrl || !body.apiKey || !body.model || typeof body.input !== 'string' || !body.input.trim()) {
+          sendJson(res, 400, { error: 'Missing audio model, credentials or input' });
+          return true;
+        }
+        if (!['mp3', 'wav', 'opus', 'aac', 'flac', 'pcm'].includes(body.format || 'mp3') || !Number.isFinite(body.speed ?? 1) || (body.speed ?? 1) < 0.25 || (body.speed ?? 1) > 4) {
+          sendJson(res, 400, { error: 'Invalid audio speed or format' });
+          return true;
+        }
+        const baseUrl = resolveAndLogOutboundBaseUrl('音频生成', 'openai', body.baseUrl).baseUrl;
+        const upstream = await fetch(appendProtocolApiPath('openai', baseUrl, '/v1/audio/speech'), {
+          signal: controller.signal,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${body.apiKey}` },
+          body: JSON.stringify({ model: body.model, input: body.input, voice: body.voice || 'alloy', response_format: body.format || 'mp3', speed: body.speed || 1, ...(body.instructions ? { instructions: body.instructions } : {}) }),
+        });
+        if (!upstream.ok) {
+          sendJson(res, upstream.status, { error: (await upstream.text()).slice(0, 8000) });
+          return true;
+        }
+        res.writeHead(200, { 'Content-Type': upstream.headers.get('Content-Type') || 'audio/mpeg', 'Cache-Control': 'no-store' });
+        if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), res);
+        else res.end();
+      } catch (error) {
+        if (!res.headersSent) sendJson(res, 502, { error: normalizeError(error) });
+        else res.end();
+      } finally {
+        clearTimeout(timeout);
+        res.off('close', abortAudio);
+      }
+      return true;
+    }
+
     if (req.method === 'POST' && apiPathname === '/api/flyreq/proxy/text') {
       try {
         const body = await readJsonBody(req);
@@ -3780,6 +3840,10 @@ const startServer = () => {
     }
     if (pathname === '/api/flyreq/ws') {
       wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
+      return;
+    }
+    if (pathname === '/api/flyreq/mcp/browser') {
+      upgradeCanvasMcp(req, socket, head);
       return;
     }
     if (nextUpgradeHandler) {

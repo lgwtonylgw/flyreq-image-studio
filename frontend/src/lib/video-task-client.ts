@@ -67,6 +67,8 @@ async function throwVideoTaskError(response: Response): Promise<never> {
  * @returns 后端创建的视频任务快照，包含任务标识、服务端创建时间和初始耗时。
  */
 export async function createVideoTask(input: CreateVideoTaskInput): Promise<VideoTaskResponse> {
+  const scripted = await (await import('./call-scripts/tasks')).createScriptVideoTasks(input, 1);
+  if (scripted) return scripted[0];
   const response = await fetch('/api/flyreq/video-tasks', { method: 'POST', body: buildVideoTaskFormData(input, 1) });
   if (!response.ok) return throwVideoTaskError(response);
   const data = await response.json() as VideoTaskResponse;
@@ -81,6 +83,8 @@ export async function createVideoTask(input: CreateVideoTaskInput): Promise<Vide
  * @returns 按批次序号排列的视频任务初始快照。
  */
 export async function createVideoTasks(input: CreateVideoTaskInput, parallelCount: number): Promise<VideoTaskResponse[]> {
+  const scripted = await (await import('./call-scripts/tasks')).createScriptVideoTasks(input, parallelCount);
+  if (scripted) return scripted;
   const response = await fetch('/api/flyreq/video-tasks', { method: 'POST', body: buildVideoTaskFormData(input, parallelCount) });
   if (!response.ok) return throwVideoTaskError(response);
   const data = await response.json() as { tasks?: VideoTaskResponse[] };
@@ -96,6 +100,7 @@ export async function createVideoTasks(input: CreateVideoTaskInput, parallelCoun
  * @returns 视频任务快照。
  */
 export async function getVideoTask(taskId: string): Promise<VideoTaskResponse> {
+  if (taskId.startsWith('script:')) return (await import('./call-scripts/tasks')).getScriptVideoTask(taskId);
   const response = await fetch(`/api/flyreq/video-tasks/${encodeURIComponent(taskId)}`, { cache: 'no-store' });
   if (!response.ok && response.status !== 404) return throwVideoTaskError(response);
   return response.json() as Promise<VideoTaskResponse>;
@@ -107,6 +112,7 @@ export async function getVideoTask(taskId: string): Promise<VideoTaskResponse> {
  * @returns 无返回值。
  */
 export async function acknowledgeVideoTask(taskId: string): Promise<void> {
+  if (taskId.startsWith('script:')) return;
   await fetch(`/api/flyreq/video-tasks/${encodeURIComponent(taskId)}/ack`, { method: 'POST' });
 }
 
@@ -116,6 +122,11 @@ export async function acknowledgeVideoTask(taskId: string): Promise<void> {
  * @returns 后端确认后的取消任务快照。
  */
 export async function cancelVideoTask(taskId: string): Promise<VideoTaskResponse> {
+  if (taskId.startsWith('script:')) {
+    const tasks = await import('./call-scripts/tasks');
+    await tasks.cancelScriptTask(taskId);
+    return tasks.getScriptVideoTask(taskId);
+  }
   const response = await fetch(`/api/flyreq/video-tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' });
   if (!response.ok) return throwVideoTaskError(response);
   return response.json() as Promise<VideoTaskResponse>;

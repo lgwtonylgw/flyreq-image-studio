@@ -2,7 +2,8 @@
 
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Crop, Eraser, Grid3x3, Maximize2, PaintBucket, RefreshCw, Rotate3d, Sparkles, Text, Trash2, Type } from "lucide-react";
+import { Copy, Crop, Eraser, Globe, Grid3x3, Maximize2, PaintBucket, RefreshCw, Rotate3d, Sparkles, Text, Trash2, Type } from "lucide-react";
+import { useI18n } from "@/components/LanguageProvider";
 
 import { CanvasNodeType, type CanvasNodeData, type ContextMenuState } from "../types";
 
@@ -16,6 +17,7 @@ export type CanvasContextMenuActions = {
   onSplit: () => void;
   onUpscale: () => void;
   onAngle: () => void;
+  onPanorama: () => void;
   onDeleteConnection: () => void;
   onToggleRenderMode?: () => void;
   onAnnotationChangeColor?: () => void;
@@ -23,6 +25,7 @@ export type CanvasContextMenuActions = {
 };
 
 export function CanvasContextMenu({ state, node, onClose, actions }: { state: ContextMenuState | null; node?: CanvasNodeData; onClose: () => void; actions: CanvasContextMenuActions }) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!state) return;
     const handle = () => onClose();
@@ -53,10 +56,11 @@ export function CanvasContextMenu({ state, node, onClose, actions }: { state: Co
       items.push({ label: "分割", icon: <Grid3x3 className="size-4" />, onClick: actions.onSplit });
       items.push({ label: "放大", icon: <Maximize2 className="size-4" />, onClick: actions.onUpscale });
       items.push({ label: "视角", icon: <Rotate3d className="size-4" />, onClick: actions.onAngle });
+      items.push({ label: t('canvas.panorama.title'), icon: <Globe className="size-4" />, onClick: actions.onPanorama });
       items.push({ label: "删除图片", icon: <Eraser className="size-4" />, onClick: actions.onDeleteImageOnly });
     }
     if (isText && actions.onToggleRenderMode) {
-      items.push({ label: "切换 Markdown / 纯文本", icon: <Text className="size-4" />, onClick: actions.onToggleRenderMode });
+      items.push({ label: "Text / Markdown / HTML / SVG", icon: <Text className="size-4" />, onClick: actions.onToggleRenderMode });
     }
     if (isAnnotation && actions.onAnnotationChangeColor) {
       items.push({ label: "更换背景色", icon: <PaintBucket className="size-4" />, onClick: actions.onAnnotationChangeColor });

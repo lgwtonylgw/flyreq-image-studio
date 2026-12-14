@@ -29,6 +29,20 @@ const files = {
 };
 
 describe('视频协议适配器', () => {
+  it.each([
+    ['minimax-h3-base-fast', '1366x768', '1344x768'],
+    ['minimax-h3-base-fast', '768x1366', '768x1344'],
+    ['minimax-h3-base-fast', '1344x768', '1344x768'],
+    ['video-model', '1366x768', '1366x768'],
+  ])('兼容旧任务的模型 %s 尺寸 %s', (model, size, expectedSize) => {
+    const input = { ...request, model, size, resolution: 768 };
+    const upstream = createVideoRequest('new-api', 'key', input, files);
+    expect(JSON.parse(upstream.init.body).size).toBe(expectedSize);
+    expect(input.size).toBe(size);
+    const openai = createVideoRequest('openai', 'key', input, files);
+    expect(openai.init.body.get('size')).toBe(expectedSize);
+  });
+
   it('构造 New API JSON 请求并识别 task_id', () => {
     const upstream = createVideoRequest('new-api', 'key', request, files);
     expect(upstream.path).toBe('/v1/video/generations');

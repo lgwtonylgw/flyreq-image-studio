@@ -9,8 +9,11 @@ import { cn } from "@/lib/utils";
 import { canvasTheme } from "../lib/canvas-theme";
 import { formatBytes } from "../lib/image-utils";
 import { CanvasNodeType, type CanvasNodeData } from "../types";
+import { Button } from '@/components/ui/button';
 import { Spinner } from "./canvas-ui";
 import { TextAnnotationNodeBody } from "./canvas-node-text-annotation";
+import { CanvasMediaNode } from './canvas-media-node';
+import { useI18n } from '@/components/LanguageProvider';
 
 export type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
@@ -24,6 +27,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 type CanvasNodeProps = {
+  onOpenDirector?: (id: string) => void;
   data: CanvasNodeData;
   imageUrl?: string;
   isSelected: boolean;
@@ -49,9 +53,12 @@ type CanvasNodeProps = {
   onAiGenerate?: (nodeId: string) => void;
   onToggleRenderMode?: (nodeId: string) => void;
   renderPanel?: (node: CanvasNodeData, onSelect: () => void) => React.ReactNode;
+  upstreamText?: string;
+  onError?: (message: string) => void;
 };
 
 export const CanvasNode = React.memo(function CanvasNode({
+  onOpenDirector,
   data,
   imageUrl,
   isSelected,
@@ -77,7 +84,10 @@ export const CanvasNode = React.memo(function CanvasNode({
   onAiGenerate,
   onToggleRenderMode,
   renderPanel,
+  upstreamText,
+  onError,
 }: CanvasNodeProps) {
+  const { t } = useI18n();
   const theme = canvasTheme;
   const status = data.metadata?.status ?? "idle";
   const borderColor = referenceLimitExceeded ? "var(--destructive)" : isSelected || isConnectionTarget ? theme.node.activeStroke : isRelated ? theme.node.muted : theme.node.stroke;
@@ -97,17 +107,25 @@ export const CanvasNode = React.memo(function CanvasNode({
     >
       <div
         className="relative flex h-full w-full flex-col overflow-hidden rounded-2xl border-2 shadow-sm transition-[border-color,box-shadow]"
-        style={{ borderColor, background: theme.node.fill, boxShadow }}
+        style={{ borderColor, background: data.type === CanvasNodeType.Group ? 'color-mix(in srgb, var(--primary) 6%, transparent)' : theme.node.fill, boxShadow }}
       >
         <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] font-medium" style={{ color: theme.node.label }}>
           <span className="truncate">{data.title}</span>
         </div>
 
         <div className="relative min-h-0 flex-1">
-          {data.type === CanvasNodeType.Image ? (
+          {data.type === CanvasNodeType.Group ? (
+            <div className="h-full w-full" />
+          ) : data.type === CanvasNodeType.Director ? (
+            <div className="grid h-full place-items-center p-2" data-no-drag>
+              <Button size="sm" variant="outline" onPointerDown={event => event.stopPropagation()} onClick={() => onOpenDirector?.(data.id)}>{t('director.open')}</Button>
+            </div>
+          ) : data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio ? (
+            <CanvasMediaNode node={data} url={imageUrl} onUpload={onUploadToNode} onError={onError || (() => undefined)} />
+          ) : data.type === CanvasNodeType.Image ? (
             <ImageNodeBody data={data} imageUrl={imageUrl} status={status} showImageInfo={showImageInfo} onUploadToNode={onUploadToNode} onImportToNode={onImportToNode} onSaveToAssets={onSaveToAssets} onRetry={onRetry} onRefreshProgress={onRefreshProgress} onOpenImage={onOpenImage} />
           ) : data.type === CanvasNodeType.Text ? (
-            <TextNodeBody data={data} onContentChange={onContentChange} onSelectNode={onSelectNode} onImportTextToNode={onImportTextToNode} onSaveTextToAssets={onSaveTextToAssets} onAiGenerate={onAiGenerate} onToggleRenderMode={onToggleRenderMode} />
+            <TextNodeBody data={data} upstreamText={upstreamText} onContentChange={onContentChange} onSelectNode={onSelectNode} onImportTextToNode={onImportTextToNode} onSaveTextToAssets={onSaveTextToAssets} onAiGenerate={onAiGenerate} onToggleRenderMode={onToggleRenderMode} />
           ) : data.type === CanvasNodeType.TextAnnotation ? (
             <TextAnnotationNodeBody data={data} onContentChange={onContentChange} onSelectNode={onSelectNode} />
           ) : (
@@ -128,7 +146,7 @@ export const CanvasNode = React.memo(function CanvasNode({
       {/* 连接手柄：选中常驻 / 悬停显示，命中区域更大 */}
       <button
         type="button"
-        aria-label="连接输出"
+        aria-label={t('canvas.connectOutput')}
         className={cn(
           "absolute top-1/2 -right-3.5 grid size-7 -translate-y-1/2 place-items-center transition-opacity",
           isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
@@ -142,7 +160,7 @@ export const CanvasNode = React.memo(function CanvasNode({
       </button>
       <button
         type="button"
-        aria-label="连接输入"
+        aria-label={t('canvas.connectInput')}
         className={cn(
           "absolute top-1/2 -left-3.5 grid size-7 -translate-y-1/2 place-items-center transition-opacity",
           isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
@@ -355,6 +373,7 @@ function RetryButton({ onRetry }: { onRetry: () => void }) {
 
 function TextNodeBody({
   data,
+  upstreamText,
   onContentChange,
   onSelectNode,
   onImportTextToNode,
@@ -363,6 +382,7 @@ function TextNodeBody({
   onToggleRenderMode,
 }: {
   data: CanvasNodeData;
+  upstreamText?: string;
   onContentChange: (nodeId: string, content: string) => void;
   onSelectNode: (nodeId: string) => void;
   onImportTextToNode?: (nodeId: string) => void;
@@ -370,12 +390,17 @@ function TextNodeBody({
   onAiGenerate?: (nodeId: string) => void;
   onToggleRenderMode?: (nodeId: string) => void;
 }) {
+  const { t } = useI18n();
   const content = data.metadata?.content || "";
   const isMarkdown = data.metadata?.renderMode === "markdown";
+  const documentMode = data.metadata?.renderMode === 'html' || data.metadata?.renderMode === 'svg';
+  const documentContent = content.replace(/\{\{\s*input\s*\}\}/g, () => upstreamText || '');
 
   return (
     <div className="relative h-full w-full">
-      {isMarkdown ? (
+      {documentMode ? (
+        <iframe title={data.title} sandbox="" srcDoc={`<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>body{margin:0;overflow:auto}svg{max-width:100%;height:auto}</style></head><body>${documentContent}</body></html>`} className="h-full w-full border-0" data-canvas-no-zoom data-no-drag />
+      ) : isMarkdown ? (
         <div
           data-canvas-no-zoom
           className="h-full w-full overflow-auto px-2.5 py-1.5 pb-9 text-sm leading-relaxed [&>*:first-child]:mt-0 [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-muted-foreground/30 [&_blockquote]:pl-2 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:text-xs [&_h1]:text-lg [&_h1]:font-bold [&_h2]:text-base [&_h2]:font-bold [&_h3]:text-sm [&_h3]:font-bold [&_li]:ml-4 [&_li]:list-disc [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2"
@@ -404,12 +429,12 @@ function TextNodeBody({
         {onToggleRenderMode && (
           <button
             type="button"
-            title={isMarkdown ? "切换为纯文本" : "切换为 Markdown 预览"}
+            title={t('canvas.renderMode')}
             className="inline-flex items-center justify-center rounded-md bg-background/90 p-1 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground"
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => onToggleRenderMode(data.id)}
           >
-            <span className="text-[10px] font-bold">{isMarkdown ? "Tx" : "Md"}</span>
+            <span className="text-[10px] font-bold">{data.metadata?.renderMode || 'plain'}</span>
           </button>
         )}
         {onAiGenerate && (

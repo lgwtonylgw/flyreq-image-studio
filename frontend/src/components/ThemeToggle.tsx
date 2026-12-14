@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 import { useI18n } from '@/components/LanguageProvider';
 import { applyTheme, isTheme, type Theme } from '@/lib/theme';
 import { LOCAL_STORAGE_KEYS } from '@/lib/storage-contract';
+import { applyPalettes } from '@/lib/theme-palettes';
 
 const themeOptions: { value: Theme; labelKey: 'theme.light' | 'theme.dark' | 'theme.system'; icon: typeof Sun }[] = [
   { value: 'system', labelKey: 'theme.system', icon: Monitor },
@@ -33,6 +34,7 @@ export function ThemeToggle({ iconOnly = false }: { iconOnly?: boolean }) {
       if (cancelled) return;
 
       setMounted(true);
+      applyPalettes();
       try {
         const stored = localStorage.getItem(LOCAL_STORAGE_KEYS.theme);
         const nextTheme = isTheme(stored) ? stored : 'system';

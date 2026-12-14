@@ -25,4 +25,5 @@ export default withPWA({
   disable: dev,
   register: true,
   skipWaiting: true,
+  importScripts: ['/flyreq-plugin-worker.js'],
 })(nextConfig);

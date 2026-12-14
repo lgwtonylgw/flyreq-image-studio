@@ -1,3 +1,4 @@
+import { fetchTextModel } from '@/lib/call-scripts/text-request';
 // 提示词优化流式客户端。
 // 根据用户配置的 OpenAI 或 Gemini 协议构造请求，并按模式附带不同的系统规则。
 // 图生图/动图模式会将参考图随同一次流式请求发送。
@@ -322,7 +323,7 @@ async function runAttempt(
   }, OPTIMIZE_TIMEOUT_MS);
 
   try {
-    const response = await fetch('/api/flyreq/proxy/text', {
+    const response = await fetchTextModel('/api/flyreq/proxy/text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

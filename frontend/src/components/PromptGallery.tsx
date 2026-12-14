@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { Search, Loader2, AlertCircle, ExternalLink, ChevronUp } from 'lucide-react';
 import { Input } from '@/components/ui/input';
+import { useI18n } from '@/components/LanguageProvider';
 import { Badge } from '@/components/ui/badge';
 import {
   PromptCard,
@@ -10,9 +11,10 @@ import {
 import {
   ALL_CATEGORY,
   DEFAULT_CATEGORIES,
-  PROMPT_DATA_SOURCES,
   fetchAllPromptSources,
+  PROMPT_SOURCES_UPDATED_EVENT,
   getPromptSourceLabel,
+  type PromptDataSource,
   type PromptWithKey,
 } from '@/lib/prompt-gallery-data';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -22,6 +24,7 @@ const PROMPT_GALLERY_STEP = 20;
 const PROMPT_GALLERY_WIDE_STEP = 30;
 
 const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMode?: boolean }) {
+  const { t } = useI18n();
   const pageStep = wideMode ? PROMPT_GALLERY_WIDE_STEP : PROMPT_GALLERY_STEP;
   const [allPrompts, setAllPrompts] = useState<PromptWithKey[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,6 +32,8 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
   const [searchQuery, setSearchQuery] = useState('');
   const [blacklist, setBlacklist] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState(ALL_CATEGORY);
+  const [sources, setSources] = useState<PromptDataSource[]>([]);
+  const [selectedSource, setSelectedSource] = useState('');
   const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES);
   const [detailPrompt, setDetailPrompt] = useState<PromptWithKey | null>(null);
   const [imagePreview, setImagePreview] = useState<{ prompt: PromptWithKey; initialIndex: number } | null>(null);
@@ -38,6 +43,8 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let live = true;
+    let requestId = 0;
     fetch('/api/flyreq/blacklist')
       .then((res) => res.json())
       .then((data) => {
@@ -49,16 +56,30 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
         setBlacklist([]);
       });
 
-    fetchAllPromptSources()
+    /** 刷新启用来源，输入缓存状态，返回最新列表，卸载后停止写入界面。 */
+    const refresh = () => {
+      const currentRequest = ++requestId;
+      void fetchAllPromptSources()
       .then((result) => {
+        if (!live || currentRequest !== requestId) return;
         setCategories(result.categories);
+        setSources(result.sources);
+        setSelectedSource(source => result.sources.some(item => item.name === source) ? source : '');
+        setSelectedCategory(category => result.categories.includes(category) ? category : ALL_CATEGORY);
         setAllPrompts(result.prompts);
+        setError(null);
         setLoading(false);
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : '提示词广场加载失败');
+        if (!live || currentRequest !== requestId) return;
+        setError(err instanceof Error ? err.message : String(err));
         setLoading(false);
       });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    window.addEventListener(PROMPT_SOURCES_UPDATED_EVENT, refresh);
+    return () => { live = false; window.clearInterval(timer); window.removeEventListener(PROMPT_SOURCES_UPDATED_EVENT, refresh); };
   }, []);
 
   const handleShowDetail = useCallback((prompt: PromptWithKey) => {
@@ -80,6 +101,7 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
 
   const baseFilteredPrompts = useMemo(() => {
     let prompts = allPrompts;
+    if (selectedSource) prompts = prompts.filter(prompt => prompt.source === selectedSource);
 
     if (blacklist.length > 0) {
       prompts = prompts.filter((prompt) => {
@@ -95,9 +117,6 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
       });
     }
 
-    const hasChinese = (text: string) => /[\u4e00-\u9fa5]/.test(text);
-    prompts = prompts.filter((prompt) => hasChinese(prompt.title) || hasChinese(prompt.content));
-
     if (selectedCategory !== ALL_CATEGORY) {
       prompts = prompts.filter((prompt) => prompt.category === selectedCategory);
     }
@@ -112,7 +131,7 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
     }
 
     return prompts;
-  }, [allPrompts, blacklist, searchQuery, selectedCategory]);
+  }, [allPrompts, blacklist, searchQuery, selectedCategory, selectedSource]);
 
   const filteredPrompts = useMemo(() => {
     const seed = `${searchQuery}\0${blacklist.join('\0')}\0${baseFilteredPrompts.map((prompt) => prompt.uniqueKey).join('\0')}`;
@@ -121,7 +140,7 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
 
   useEffect(() => {
     queueMicrotask(() => setDisplayCount(pageStep));
-  }, [pageStep, searchQuery, selectedCategory]);
+  }, [pageStep, searchQuery, selectedCategory, selectedSource]);
 
   useEffect(() => {
     if (!loadMoreRef.current) return;
@@ -174,12 +193,19 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
             <Input
-              placeholder="搜索提示词、标题或作者..."
+              placeholder={t('sources.search')}
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               className="pl-9"
             />
           </div>
+          <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            {t('sources.filter')}
+            <select className="max-w-full rounded-md border border-input bg-card px-2 py-1 text-foreground" value={selectedSource} onChange={event => setSelectedSource(event.target.value)}>
+              <option value="">{t('sources.all')}</option>
+              {sources.map(source => <option key={source.name} value={source.name}>{source.label || getPromptSourceLabel(source.sourceUrl)}</option>)}
+            </select>
+          </label>
 
           <div className="flex flex-wrap gap-2">
             {categories.map((category) => (
@@ -189,25 +215,25 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
                 className="cursor-pointer px-3 py-1 transition-colors hover:bg-primary/80"
                 onClick={() => setSelectedCategory(category)}
               >
-                {category}
+                {category === ALL_CATEGORY ? t('sources.allCategories') : category}
               </Badge>
             ))}
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="text-muted-foreground">
-            找到 {filteredPrompts.length} 个提示词{displayedPrompts.length < filteredPrompts.length ? ` · 显示 ${displayedPrompts.length} 个` : ''}
+            {t('sources.results', { count: filteredPrompts.length })}{displayedPrompts.length < filteredPrompts.length ? ` · ${t('sources.displayed', { count: displayedPrompts.length })}` : ''}
           </span>
           <Popover>
             <PopoverTrigger className="flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground">
-              <span>提示词来源</span>
+              <span>{t('sources.filter')}</span>
               <ExternalLink className="w-3 h-3" />
             </PopoverTrigger>
             <PopoverContent align="end" className="w-72 p-2">
-              <p className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">提示词来源（{PROMPT_DATA_SOURCES.length}）</p>
+              <p className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">{t('sources.count', { count: sources.length })}</p>
               <div className="space-y-0.5">
-                {PROMPT_DATA_SOURCES.map((source) => (
+                {sources.map((source) => (
                   <a
                     key={source.name}
                     href={source.sourceUrl}
@@ -215,7 +241,7 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
                     rel="noopener noreferrer"
                     className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted"
                   >
-                    <span className="truncate">{getPromptSourceLabel(source.sourceUrl)}</span>
+                    <span className="truncate">{source.label || getPromptSourceLabel(source.sourceUrl)}</span>
                     <ExternalLink className="w-3 h-3 flex-shrink-0 text-muted-foreground" />
                   </a>
                 ))}
@@ -245,7 +271,7 @@ const PromptGallery = memo(function PromptGallery({ wideMode = false }: { wideMo
 
         {filteredPrompts.length === 0 && (
           <div className="py-12 text-center text-muted-foreground">
-            没有找到匹配的提示词
+            {t('sources.noResults')}
           </div>
         )}
       </div>

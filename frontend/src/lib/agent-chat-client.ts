@@ -1,3 +1,4 @@
+import { fetchTextModel } from '@/lib/call-scripts/text-request';
 // Agent 模式的浏览器直连客户端
 // 文本对话与视觉描述都打外部 API /v1/responses（与反推提示词一致，不经过自有后端）。
 // 对话请求带 tools，解析文字 delta 与 function_call 事件；描述请求为非流式一次性取全文。
@@ -296,7 +297,7 @@ async function runAgentStream(
     input: buildInputMessages(input.history),
   };
 
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -511,7 +512,7 @@ async function runGeminiAgentStream(
   callbacks: StreamAgentCallbacks,
   signal: AbortSignal,
 ): Promise<void> {
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -637,7 +638,7 @@ async function requestImageDescription(
     ],
   };
 
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -707,7 +708,7 @@ async function requestGeminiImageDescription(
   locale: Locale,
   signal: AbortSignal,
 ): Promise<string> {
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

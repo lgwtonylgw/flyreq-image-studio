@@ -18,6 +18,15 @@ export type UploadedImage = {
 const store = localforage.createInstance(LOCAL_FORAGE.canvasImages);
 const objectUrls = new Map<string, string>();
 
+/** 保存画布视频或音频，输入媒体 Blob，返回可持久化元数据及当前页面播放地址。 */
+export async function storeCanvasMedia(blob: Blob): Promise<UploadedImage> {
+  const storageKey = `media:${nanoid()}`;
+  await store.setItem(storageKey, blob);
+  const url = URL.createObjectURL(blob);
+  objectUrls.set(storageKey, url);
+  return { storageKey, url, width: 400, height: 240, bytes: blob.size, mimeType: blob.type };
+}
+
 /** 本地存储图片 blob（命名沿用 uploadImage，但全程纯前端 IndexedDB，不上传服务端）。 */
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
   const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
@@ -92,7 +101,7 @@ export async function cleanupUnusedImages(usedData: unknown) {
 
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
   if (!value || typeof value !== "object") return keys;
-  if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.startsWith("image:")) keys.add(value.storageKey);
+  if ("storageKey" in value && typeof value.storageKey === "string" && /^(image|media):/.test(value.storageKey)) keys.add(value.storageKey);
   Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
   return keys;
 }

@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { ImageGenerationWorkbench } from '@/components/ImageGenerationWorkbench';
-import { VideoGenerationWorkspace } from '@/components/VideoGenerationWorkspace';
+import { VideoGenerationWorkspace, VideoJobHistoryProvider, useSharedVideoJobs } from '@/components/VideoGenerationWorkspace';
+import { CreationSessionBar, CreationTimeline, useCreationSessions } from '@/components/workspace/CreationSessions';
 import { ReversePromptForm } from '@/components/ReversePromptForm';
 import { GifGenerationWorkspace } from '@/components/GifGenerationWorkspace';
 import { AgentChatWorkspace } from '@/components/agent/AgentChatWorkspace';
@@ -36,9 +37,17 @@ import {
   type SubmitActions,
 } from '@/lib/workspace-task-service';
 import { cn } from '@/lib/utils';
+import { usePluginRuntime } from '@/lib/plugin-runtime';
 import { getCleanUrlAfterExternalModelConfig, parseExternalModelConfig, type ExternalModelConfig } from '@/lib/external-model-config';
 
+/** 为工作台提供跨图片、视频和画布使用的视频任务历史，无参数，返回根界面。 */
 export function WorkspaceShell() {
+  return <VideoJobHistoryProvider><WorkspaceShellContent /></VideoJobHistoryProvider>;
+}
+
+/** 渲染工作台内容，无参数，返回各工作区与设置界面。 */
+function WorkspaceShellContent() {
+  usePluginRuntime();
   const { locale, t } = useI18n();
   const queueStatus = useQueueStatus();
   // 统一采用全铺满工作台布局，桌面双栏与移动单栏由 CSS 响应式断点控制。
@@ -54,6 +63,9 @@ export function WorkspaceShell() {
   const [generationClearScope, setGenerationClearScope] = useState<HistoryClearScope | null>(null);
   const [referenceDraft, setReferenceDraft] = useState<{ id: number; refImages: RefImageData[]; prompt?: string } | null>(null);
   const workspace = useWorkspaceJobs();
+  const { addJob, replaceJob, completeJob, failJob, getJob } = workspace;
+  const creation = useCreationSessions();
+  const videoJobs = useSharedVideoJobs();
   const galleryConfig = usePromptGalleryConfig();
   const promptGallery = usePromptGalleryAccess(galleryConfig.mode, galleryConfig.passwordEnabled, setError, () => setActiveTab('prompt-gallery'), locale);
 
@@ -117,12 +129,12 @@ export function WorkspaceShell() {
   const [cooldowns, setCooldowns] = useState<Map<string, number>>(new Map());
 
   const submitActions = useMemo<SubmitActions>(() => ({
-    addJob: workspace.addJob,
-    replaceJob: workspace.replaceJob,
-    completeJob: workspace.completeJob,
-    failJob: workspace.failJob,
-    getJob: workspace.getJob,
-  }), [workspace.addJob, workspace.completeJob, workspace.failJob, workspace.replaceJob, workspace.getJob]);
+    addJob: job => addJob(creation.active ? { ...job, creationSessionId: creation.active } : job),
+    replaceJob,
+    completeJob,
+    failJob,
+    getJob,
+  }), [creation.active, addJob, completeJob, failJob, replaceJob, getJob]);
 
   useServerTaskPolling(workspace.jobs, submitActions, workspace.hasJob);
 
@@ -200,8 +212,8 @@ export function WorkspaceShell() {
   ), [workspace.retryData]);
 
   const generationJobs = useMemo(
-    () => [...workspace.textJobs, ...workspace.imageJobs].sort(compareStoredJobsByDisplayOrder),
-    [workspace.imageJobs, workspace.textJobs]
+    () => [...workspace.textJobs, ...workspace.imageJobs].filter(job => !creation.active || job.creationSessionId === creation.active).sort(compareStoredJobsByDisplayOrder),
+    [creation.active, workspace.imageJobs, workspace.textJobs]
   );
   const filteredGenerationJobs = useMemo(
     () => generationHistoryFilter === 'all'
@@ -226,6 +238,10 @@ export function WorkspaceShell() {
     if (!generationClearScope) return;
     const scope = generationClearScope;
     setGenerationClearScope(null);
+    if (creation.active) {
+      void Promise.all(workspace.jobs.filter(job => job.creationSessionId === creation.active && (scope === 'all' || job.mode === scope)).map(job => workspace.removeJob(job.id)));
+      return;
+    }
     if (scope === 'all') {
       void Promise.all([
         workspace.clearJobsByMode('text-to-image'),
@@ -236,7 +252,7 @@ export function WorkspaceShell() {
     if (scope === 'text-to-image' || scope === 'image-to-image') {
       void workspace.clearJobsByMode(scope);
     }
-  }, [generationClearScope, workspace]);
+  }, [creation.active, generationClearScope, workspace]);
 
   useEffect(() => {
     // 运行时配置加载完成后再移除根布局启动遮罩，确保整个启动阶段只显示一个加载状态。
@@ -293,6 +309,10 @@ export function WorkspaceShell() {
                 ? 'xl:overflow-hidden'
                 : 'xl:overflow-y-auto xl:overflow-x-hidden')
             )}>
+              {(activeTab === 'image-generation' || activeTab === 'video-generation') && <>
+                <CreationSessionBar state={creation} mode={activeTab} onMode={setActiveTab} onError={message => showToast(message, 'error')} />
+                <CreationTimeline key={creation.active} images={generationJobs} videos={videoJobs.filter(job => !creation.active || job.creationSessionId === creation.active)} notify={showToast} />
+              </>}
               <TabsContent value="image-generation" keepMounted className={cn(wideMode ? 'space-y-6 xl:flex xl:min-h-0 xl:space-y-0' : 'space-y-3')}>
                 <div className={cn(wideMode ? 'grid items-start gap-5 xl:h-full xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(460px,0.95fr)_minmax(0,1.35fr)] xl:items-stretch' : 'space-y-3')}>
                   <div className={cn(wideMode && 'xl:h-full xl:min-h-0 xl:overflow-y-auto xl:pr-1')}>
@@ -337,6 +357,7 @@ export function WorkspaceShell() {
 
               <TabsContent value="video-generation" keepMounted className={cn(wideMode ? 'xl:flex xl:min-h-0 xl:min-w-0 xl:flex-1' : 'space-y-3')}>
                 <VideoGenerationWorkspace
+                  creationSessionId={creation.active || undefined}
                   wideMode={wideMode}
                   onConfigureApiKey={() => setSettingsOpen(true)}
                   showToast={showToast}
@@ -357,6 +378,7 @@ export function WorkspaceShell() {
 
               <TabsContent value="canvas" keepMounted className={cn('min-h-0', wideMode ? 'xl:flex xl:min-h-0 xl:flex-1 xl:flex-col' : 'space-y-6')}>
                 <CanvasWorkspace
+                  active={activeTab === 'canvas'}
                   onConfigureApiKey={() => setSettingsOpen(true)}
                   showToast={showToast}
                   showPromptGallery={promptGallery.showPromptGallery}
@@ -398,6 +420,8 @@ export function WorkspaceShell() {
       </div>
 
       <SettingsModal
+        imageJobs={workspace.jobs}
+        videoJobs={videoJobs}
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onApiKeyChange={workspace.setHasApiKey}

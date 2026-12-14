@@ -5,6 +5,21 @@ import { ArrowLeft } from "lucide-react";
 import { nanoid } from "nanoid";
 
 import { Button } from "@/components/ui/button";
+import { useI18n } from '@/components/LanguageProvider';
+import { fetchTextModel } from '@/lib/call-scripts/text-request';
+import dynamic from 'next/dynamic';
+import { useLocalCanvasMcp } from './use-local-canvas-mcp';
+import { CanvasPluginNode, getPluginNodes } from './components/canvas-plugin-node';
+import { useActivePlugins } from '@/lib/plugin-runtime';
+
+import { VideoGenerationWorkspace } from '@/components/VideoGenerationWorkspace';
+import { CanvasAssistant } from './components/canvas-assistant';
+import { CanvasAudioDialog } from './components/canvas-audio-dialog';
+import { CANVAS_ASSISTANT_TOOLS } from './canvas-assistant-tools';
+import type { StoredVideoJob } from '@/lib/video-job-store';
+import { UnifiedAssetPickerDialog } from '@/components/agent/AgentAssetPickerDialog';
+import { isTextAsset, type AssetItem } from '@/lib/asset-store';
+import { cloneCanvasSelection, expandCanvasSelection, groupCanvasNodes } from './utils/canvas-operations';
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AgentAssetPickerDialog, AgentTextAssetPickerDialog } from "@/components/agent/AgentAssetPickerDialog";
@@ -22,6 +37,7 @@ import { CanvasConfigNodePanel } from "./components/canvas-config-node-panel";
 import { FullscreenImageViewer } from "./components/fullscreen-image-viewer";
 import type { ImageActionPayload } from "@/lib/image-actions";
 import { CanvasCropDialog, CanvasUpscaleDialog, CanvasSplitDialog, CanvasAngleDialog } from "./components/canvas-node-dialogs";
+import { CanvasPanoramaDialog } from "./components/canvas-panorama-dialog";
 import { canvasTheme } from "./lib/canvas-theme";
 import { getNodeSpec } from "./constants";
 import { useCanvasStore } from "./stores/use-canvas-store";
@@ -30,7 +46,7 @@ import { CanvasApiKeyMissingError, submitNodeGeneration, pollNodeTask, checkExis
 import { buildNodeGenerationContext, buildNodeGenerationInputs, hydrateNodeGenerationContext } from "./components/canvas-node-generation";
 import { buildNodeMentionReferences } from "./utils/canvas-resource-references";
 import { fitNodeSize } from "./utils/canvas-node-size";
-import { getImageBlob, imageToDataUrl, resolveImageUrl, uploadImage, type UploadedImage } from "./lib/image-storage";
+import { getImageBlob, imageToDataUrl, resolveImageUrl, uploadImage, storeCanvasMedia, type UploadedImage } from "./lib/image-storage";
 import { imageReferenceLabel } from "./lib/image-reference-prompt";
 import { compressReferenceDataUrl, readFileAsDataUrl } from "./lib/image-utils";
 import { normalizePastedFileName } from "@/lib/pasted-file-naming";
@@ -46,9 +62,10 @@ import { MODEL_IMAGE_LIMITS } from "@/lib/gemini-config";
 import { normalizeModel } from "@/lib/model-capabilities";
 import type { PromptWithKey } from "@/lib/prompt-gallery-data";
 
-type DialogState = { type: "crop" | "split" | "upscale" | "angle"; nodeId: string; source: string } | null;
+type DialogState = { type: "crop" | "split" | "upscale" | "angle" | "panorama"; nodeId: string; source: string } | null;
+const CanvasDirector = dynamic(() => import('./components/canvas-director'), { ssr: false });
 
-type HistorySnapshot = { nodes: CanvasNodeData[]; connections: CanvasConnection[] };
+type HistorySnapshot = { nodes: CanvasNodeData[]; connections: CanvasConnection[]; viewport: ViewportTransform; backgroundMode: 'lines' | 'dots' | 'blank' };
 
 type AiTextStreamPayload = {
   type?: string;
@@ -58,6 +75,7 @@ type AiTextStreamPayload = {
 
 type CanvasEditorProps = {
   projectId: string;
+  active?: boolean;
   onBack: () => void;
   onRequireApiKey: () => void;
   showToast: (message: string, type: "success" | "error" | "info") => void;
@@ -181,7 +199,10 @@ async function optimizeImportedPromptContent(prompt: PromptWithKey, referenceIma
   return failed || !content ? { content: original, optimized: false } : { content, optimized: true };
 }
 
-export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, showPromptGallery = true }: CanvasEditorProps) {
+export function CanvasEditor({ projectId, active = true, onBack, onRequireApiKey, showToast, showPromptGallery = true }: CanvasEditorProps) {
+  const { t } = useI18n();
+  const activePlugins = useActivePlugins();
+  const pluginNodes = getPluginNodes(activePlugins);
   const theme = canvasTheme;
   const { enabled: promptOptimizeEnabled } = usePromptOptimizeSetting();
   const openProject = useCanvasStore((state) => state.openProject);
@@ -192,6 +213,9 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
   const setStoreConfig = useCanvasConfigStore((state) => state.setConfig);
 
   const project = useMemo(() => openProject(projectId), [openProject, projectId]);
+  const assistantSessions = useCanvasStore(state => state.projects.find(item => item.id === projectId)?.assistantSessions) || [];
+  const persistenceError = useCanvasStore(state => state.persistenceError);
+  const retrySave = useCanvasStore(state => state.retrySave);
 
   const [nodes, setNodes] = useState<CanvasNodeData[]>(() => project?.nodes ?? []);
   const [connections, setConnections] = useState<CanvasConnection[]>(() => project?.connections ?? []);
@@ -206,6 +230,8 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [busyNodeIds, setBusyNodeIds] = useState<string[]>([]);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [directorId, setDirectorId] = useState<string | null>(null);
+  const directorEditedRef = useRef(false);
   const [assetPicker, setAssetPicker] = useState<{ open: boolean; nodeId: string | null }>({ open: false, nodeId: null });
   const [textAssetPicker, setTextAssetPicker] = useState<{ open: boolean; nodeId: string | null }>({ open: false, nodeId: null });
   const [promptGalleryOpen, setPromptGalleryOpen] = useState(false);
@@ -237,7 +263,12 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     | null
   >(null);
   const gestureActive = useRef(false);
-  const clipboard = useRef<CanvasNodeData[]>([]);
+  const clipboard = useRef<{ nodes: CanvasNodeData[]; connections: CanvasConnection[] }>({ nodes: [], connections: [] });
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [videoDraft, setVideoDraft] = useState<{ prompt: string; images: File[]; videos: File[]; audios: File[] } | null>(null);
+  const [unifiedAssetsOpen, setUnifiedAssetsOpen] = useState(false);
+  const [audioDraft, setAudioDraft] = useState<string | null>(null);
   const activeGenerationsRef = useRef<Map<string, AbortController>>(new Map());
   const retryCooldownRef = useRef<Map<string, number>>(new Map());
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
@@ -261,7 +292,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
   // ---- resolve image blob URLs for nodes that only have a storageKey ----
   useEffect(() => {
     let cancelled = false;
-    const missing = nodes.filter((node) => node.type === CanvasNodeType.Image && node.metadata?.storageKey && !imageUrls[node.metadata.storageKey]);
+    const missing = nodes.filter((node) => node.metadata?.storageKey && !imageUrls[node.metadata.storageKey]);
     if (!missing.length) return;
     void Promise.all(
       missing.map(async (node) => {
@@ -309,7 +340,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
   );
 
   // ---- history helpers ----
-  const snapshot = useCallback((): HistorySnapshot => ({ nodes: nodes.map((node) => ({ ...node, metadata: { ...node.metadata } })), connections: connections.map((connection) => ({ ...connection })) }), [nodes, connections]);
+  const snapshot = useCallback((): HistorySnapshot => structuredClone({ nodes, connections, viewport, backgroundMode }), [nodes, connections, viewport, backgroundMode]);
   const pushHistory = useCallback(() => {
     setUndoStack((stack) => {
       const next = [...stack, snapshot()];
@@ -329,6 +360,8 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     setUndoStack((stack) => stack.slice(0, -1));
     setNodes(previous.nodes);
     setConnections(previous.connections);
+    setViewport(previous.viewport);
+    setBackgroundMode(previous.backgroundMode);
   }, [snapshot, undoStack]);
   const redo = useCallback(() => {
     if (!redoStack.length) return;
@@ -337,6 +370,8 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     setRedoStack((redo) => redo.slice(0, -1));
     setNodes(next.nodes);
     setConnections(next.connections);
+    setViewport(next.viewport);
+    setBackgroundMode(next.backgroundMode);
   }, [snapshot, redoStack]);
 
   const worldFromClient = useCallback(
@@ -385,7 +420,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       const node: CanvasNodeData = {
         id: nanoid(),
         type,
-        title: spec.title,
+        title: type === CanvasNodeType.Video ? t('assets.video') : type === CanvasNodeType.Audio ? t('assets.audio') : type === CanvasNodeType.Director ? t('director.title') : spec.title,
         position: { x: center.x - spec.width / 2, y: center.y - spec.height / 2 },
         width: spec.width,
         height: spec.height,
@@ -393,34 +428,82 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       };
       setNodes((prev) => [...prev, node]);
       setSelectedIds([node.id]);
+      if (type === CanvasNodeType.Director) {
+        directorEditedRef.current = false;
+        setDirectorId(node.id);
+      }
     },
-    [defaultConfig, pushHistory, viewportCenterWorld],
+    [defaultConfig, pushHistory, viewportCenterWorld, t],
   );
+
+  /** 新建插件节点，输入已启用的节点定义，无返回值。 */
+  function addPluginNode(definition: ReturnType<typeof getPluginNodes>[number]['node']) {
+    const center = viewportCenterWorld();
+    const width = Math.max(100, Math.min(2000, definition.defaultSize.width));
+    const height = Math.max(70, Math.min(2000, definition.defaultSize.height));
+    const node: CanvasNodeData = {
+      id: nanoid(), type: CanvasNodeType.Plugin, title: definition.title, width, height,
+      position: { x: center.x - width / 2, y: center.y - height / 2 },
+      metadata: { ...structuredClone(definition.defaultMetadata || {}), pluginType: definition.type },
+    };
+    pushHistory();
+    setNodes(previous => [...previous, node]);
+    setSelectedIds([node.id]);
+  }
 
   const deleteNodes = useCallback(
     (ids: string[]) => {
       if (!ids.length) return;
       pushHistory();
-      const idSet = new Set(ids);
+      const idSet = new Set(expandCanvasSelection(nodes, ids));
       setNodes((prev) => prev.filter((node) => !idSet.has(node.id)));
       setConnections((prev) => prev.filter((connection) => !idSet.has(connection.fromNodeId) && !idSet.has(connection.toNodeId)));
       setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
     },
-    [pushHistory],
+    [nodes, pushHistory],
   );
 
   const duplicateNodes = useCallback(
     (ids: string[]) => {
-      const idSet = new Set(ids);
+      const idSet = new Set(expandCanvasSelection(nodes, ids));
       const sources = nodes.filter((node) => idSet.has(node.id));
       if (!sources.length) return;
       pushHistory();
-      const clones = sources.map((node) => ({ ...node, id: nanoid(), position: { x: node.position.x + 32, y: node.position.y + 32 }, metadata: { ...node.metadata } }));
-      setNodes((prev) => [...prev, ...clones]);
-      setSelectedIds(clones.map((node) => node.id));
+      const cloned = cloneCanvasSelection(sources, connections);
+      setNodes((prev) => [...prev, ...cloned.nodes]);
+      setConnections((prev) => [...prev, ...cloned.connections]);
+      setSelectedIds(cloned.nodes.map((node) => node.id));
     },
-    [nodes, pushHistory],
+    [connections, nodes, pushHistory],
   );
+
+  /** 将当前同层选中节点归组，输入当前选择闭包，返回更新后的画布状态。 */
+  const groupSelection = useCallback(() => {
+    const result = groupCanvasNodes(nodes, selectedIds, t('canvas.groupTitle'));
+    if (!result) return;
+    pushHistory();
+    setNodes(result.nodes);
+    setSelectedIds([result.groupId]);
+  }, [nodes, selectedIds, pushHistory, t]);
+
+  /** 解除选中的组并重新挂接成员，输入当前选择闭包，返回更新后的节点与连线。 */
+  const ungroupSelection = useCallback(() => {
+    const groups = nodes.filter(node => selectedIds.includes(node.id) && node.type === CanvasNodeType.Group);
+    if (!groups.length) return;
+    const groupIds = new Set(groups.map(node => node.id));
+    pushHistory();
+    setNodes(previous => previous.filter(node => !groupIds.has(node.id)).map(node => {
+      let parent = node.metadata?.groupId;
+      const visited = new Set<string>();
+      while (parent && groupIds.has(parent) && !visited.has(parent)) {
+        visited.add(parent);
+        parent = groups.find(group => group.id === parent)?.metadata?.groupId;
+      }
+      return parent !== node.metadata?.groupId ? { ...node, metadata: { ...node.metadata, groupId: parent } } : node;
+    }));
+    setConnections(previous => previous.filter(edge => !groupIds.has(edge.fromNodeId) && !groupIds.has(edge.toNodeId)));
+    setSelectedIds([]);
+  }, [nodes, selectedIds, pushHistory]);
 
   // ---- image source: upload / asset library / save to assets ----
   const fillNodeWithStored = useCallback(
@@ -456,13 +539,22 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
 
   const ingestFiles = useCallback(
     async (files: FileList | File[], position?: Position) => {
-      const list = Array.from(files).filter((file) => file.type.startsWith("image/"));
+      const list = Array.from(files).filter((file) => /^(image|video|audio)\//.test(file.type));
       if (!list.length) return;
       pushHistory();
       const base = position ?? viewportCenterWorld();
       let offset = 0;
       for (const file of list) {
         try {
+          if (!file.type.startsWith('image/')) {
+            const stored = await storeCanvasMedia(file);
+            const type = file.type.startsWith('video/') ? CanvasNodeType.Video : CanvasNodeType.Audio;
+            const spec = getNodeSpec(type);
+            const node: CanvasNodeData = { id: nanoid(), type, title: file.name, position: { x: base.x + offset, y: base.y + offset }, width: spec.width, height: spec.height, metadata: storedToMetadata(stored) };
+            setNodes(previous => [...previous, node]);
+            offset += 28;
+            continue;
+          }
           const dataUrl = await readFileAsDataUrl(file);
           const stored = await uploadImage(dataUrl);
           const size = fitNodeSize(stored.width, stored.height, 320, 320);
@@ -470,21 +562,75 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
           setNodes((prev) => [...prev, node]);
           offset += 28;
         } catch {
-          showToast("图片读取失败", "error");
+          showToast(t('canvas.mediaUnavailable'), "error");
         }
       }
     },
-    [createImageNode, pushHistory, showToast, viewportCenterWorld],
+    [createImageNode, pushHistory, showToast, viewportCenterWorld, t],
   );
 
   const handleNodeUpload = useCallback((nodeId: string) => {
     uploadTargetRef.current = nodeId;
+    const node = nodes.find(item => item.id === nodeId);
+    if (fileInputRef.current) fileInputRef.current.accept = node?.type === CanvasNodeType.Video ? 'video/*' : node?.type === CanvasNodeType.Audio ? 'audio/*' : 'image/*';
     fileInputRef.current?.click();
-  }, []);
+  }, [nodes]);
 
   const handleNodeImport = useCallback((nodeId: string) => {
     setAssetPicker({ open: true, nodeId });
   }, []);
+
+  /** 汇集选中节点及上游媒体作为视频草稿，输入当前选择，返回打开的视频生成工作台。 */
+  const openVideoGeneration = useCallback(async () => {
+    try {
+      const ids = new Set(expandCanvasSelection(nodes, selectedIds));
+      for (const connection of connections) if (ids.has(connection.toNodeId)) ids.add(connection.fromNodeId);
+      const selected = nodes.filter(node => ids.has(node.id));
+      const draft = { prompt: selected.filter(node => node.type === CanvasNodeType.Text).map(node => node.metadata?.content || '').join('\n\n'), images: [] as File[], videos: [] as File[], audios: [] as File[] };
+      for (const node of selected) {
+        if (![CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio].includes(node.type)) continue;
+        const blob = node.metadata?.storageKey ? await getImageBlob(node.metadata.storageKey) : node.metadata?.content ? await (await fetch(node.metadata.content)).blob() : null;
+        if (!blob) continue;
+        const files = node.type === CanvasNodeType.Video ? draft.videos : node.type === CanvasNodeType.Audio ? draft.audios : draft.images;
+        files.push(new File([blob], node.title, { type: blob.type }));
+      }
+      setVideoDraft(draft);
+    } catch (error) { showToast(error instanceof Error ? error.message : t('canvas.mediaUnavailable'), 'error'); }
+  }, [nodes, connections, selectedIds, showToast, t]);
+
+  /** 将完成的视频保存为画布媒体节点，输入媒体 Blob 和任务，返回异步保存结果。 */
+  const insertGeneratedVideo = useCallback(async (blob: Blob, job: StoredVideoJob) => {
+    const stored = await storeCanvasMedia(blob);
+    const position = viewportCenterWorld();
+    const node: CanvasNodeData = { id: nanoid(), type: CanvasNodeType.Video, title: t('assets.video'), position, width: 400, height: 280, metadata: storedToMetadata(stored, { prompt: job.effectivePrompt || job.prompt, model: job.apiModelId }) };
+    pushHistory();
+    setNodes(previous => [...previous, node]);
+    setSelectedIds([node.id]);
+    showToast(t('canvas.inserted'), 'success');
+  }, [viewportCenterWorld, pushHistory, showToast, t]);
+
+  /** 将任意类型素材插入画布，输入所选素材列表，返回已保存节点。 */
+  const insertAssets = useCallback(async (assets: AssetItem[]) => {
+    try {
+      const position = viewportCenterWorld();
+      const imported: CanvasNodeData[] = [];
+      for (const asset of assets) {
+        if (isTextAsset(asset)) {
+          imported.push(createTextNode(position, asset.content));
+        } else {
+          const blob = await getAssetBlob(asset.id);
+          if (!blob) throw new Error(t('canvas.mediaUnavailable'));
+          const type = asset.kind === 'video' ? CanvasNodeType.Video : asset.kind === 'audio' ? CanvasNodeType.Audio : CanvasNodeType.Image;
+          const stored = type === CanvasNodeType.Image ? await uploadImage(blob) : await storeCanvasMedia(blob);
+          const spec = getNodeSpec(type);
+          imported.push({ id: nanoid(), type, title: asset.name, position: { x: position.x + imported.length * 30, y: position.y + imported.length * 30 }, width: spec.width, height: spec.height, metadata: storedToMetadata(stored) });
+        }
+      }
+      pushHistory();
+      setNodes(previous => [...previous, ...imported]);
+      setSelectedIds(imported.map(node => node.id));
+    } catch (error) { showToast(error instanceof Error ? error.message : t('canvas.mediaUnavailable'), 'error'); }
+  }, [viewportCenterWorld, createTextNode, pushHistory, showToast, t]);
 
   const handleTextNodeImport = useCallback((nodeId: string) => {
     setTextAssetPicker({ open: true, nodeId });
@@ -738,7 +884,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
 
   // 对单个结果图片节点启动独立生成任务（提交 + 轮询）。
   const startNodeGeneration = useCallback(
-    async (nodeId: string, promptText: string, referenceImages: ReferenceImage[], genConfig: CanvasGenerationConfig, sourceNodeId: string) => {
+    async (nodeId: string, promptText: string, referenceImages: ReferenceImage[], genConfig: CanvasGenerationConfig, sourceNodeId: string, onSubmitted?: (error?: unknown) => void) => {
       // 取消该节点之前的任务（如有）
       activeGenerationsRef.current.get(nodeId)?.abort();
       const controller = new AbortController();
@@ -750,6 +896,8 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
 
       try {
         const taskId = await submitNodeGeneration({ prompt: promptText, referenceImages, config: genConfig });
+        onSubmitted?.();
+        onSubmitted = undefined;
         if (controller.signal.aborted) return;
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, generationTaskId: taskId, status: "queued" } } : node)));
 
@@ -765,6 +913,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
           setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, width: size.width, height: size.height, metadata: { ...node.metadata, ...storedToMetadata(image, { prompt: promptText }), generationTaskId: node.metadata?.generationTaskId, generationStartedAt: node.metadata?.generationStartedAt } } : node)));
         }
       } catch (error) {
+        onSubmitted?.(error);
         if (controller.signal.aborted) return;
         if (error instanceof CanvasApiKeyMissingError) {
           setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: "idle", generationTaskId: undefined, generationStartedAt: undefined } } : node)));
@@ -789,9 +938,13 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
   );
 
   const runGeneration = useCallback(
-    async (sourceNode: CanvasNodeData) => {
+    async (sourceNode: CanvasNodeData, reportFailure = false) => {
       const promptText = (sourceNode.metadata?.composerContent ?? sourceNode.metadata?.prompt ?? "").trim();
-      if (!promptText) { showToast("请输入提示词", "info"); return; }
+      if (!promptText) {
+        if (reportFailure) throw new Error("请输入提示词");
+        showToast("请输入提示词", "info");
+        return;
+      }
       const genConfig: CanvasGenerationConfig = sourceNode.metadata?.genConfig ?? defaultConfig;
       const locked = Boolean(sourceNode.metadata?.lockResultNodes);
       const count = genConfig.count;
@@ -800,6 +953,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       const maxReferenceImages = MODEL_IMAGE_LIMITS[model]?.max || 1;
 
       if (context.imageCount > maxReferenceImages) {
+        if (reportFailure) throw new Error("参考图超过模型限制");
         showToast("参考图超过模型限制", "error");
         return;
       }
@@ -847,12 +1001,88 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       const hydrated = await hydrateNodeGenerationContext(context);
 
       // 逐节点独立并发提交
-      for (const nodeId of targetIds) {
-        void startNodeGeneration(nodeId, hydrated.prompt || promptText, hydrated.referenceImages, genConfig, sourceNode.id);
-      }
+      await Promise.all(targetIds.map(nodeId => new Promise<void>((resolve, reject) => {
+        void startNodeGeneration(nodeId, hydrated.prompt || promptText, hydrated.referenceImages, genConfig, sourceNode.id, error => error ? reject(error) : resolve());
+      }))).catch(error => {
+        if (reportFailure) throw error;
+        showToast(error instanceof Error ? error.message : String(error), 'error');
+      });
     },
     [connections, createImageNode, defaultConfig, nodes, pushHistory, startNodeGeneration, showToast],
   );
+
+  /** 输出可供助手读取的当前画布摘要，输入当前状态闭包，返回去除媒体字节的 JSON。 */
+  const assistantContext = useCallback(() => JSON.stringify({ selectedIds, connections, nodes: nodes.map(node => ({ ...node, metadata: { ...node.metadata, content: node.type === CanvasNodeType.Text || node.type === CanvasNodeType.TextAnnotation ? node.metadata?.content : undefined } })) }), [nodes, selectedIds, connections]);
+
+  /** 将选中节点及上游图片转换为视觉输入，输入当前选择，返回压缩后的图片列表。 */
+  const assistantImages = useCallback(async () => {
+    const ids = new Set(expandCanvasSelection(nodes, selectedIds));
+    for (const edge of connections) if (ids.has(edge.toNodeId)) ids.add(edge.fromNodeId);
+    return Promise.all(nodes.filter(node => ids.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.storageKey).map(async node => {
+      const dataUrl = await imageToDataUrl({ storageKey: node.metadata?.storageKey });
+      return compressReferenceDataUrl(dataUrl);
+    }));
+  }, [nodes, selectedIds, connections]);
+
+  /** 执行助手请求的画布工具，输入工具名与已解析参数，返回操作结果或抛出校验错误。 */
+  const executeAssistantTool = useCallback(async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+    const current = useCanvasStore.getState().openProject(projectId);
+    if (!current) throw new Error('Canvas unavailable');
+    if (name === 'read_canvas') return JSON.parse(assistantContext());
+    if (name === 'create_node') {
+      if (args.type !== 'text' && args.type !== 'config') throw new Error('Unsupported node type');
+      if (typeof args.content !== 'string') throw new Error('Missing content');
+      const type = args.type === 'text' ? CanvasNodeType.Text : CanvasNodeType.Config;
+      const spec = getNodeSpec(type);
+      const center = viewportCenterWorld();
+      const node: CanvasNodeData = { id: nanoid(), type, title: typeof args.title === 'string' ? args.title : spec.title, width: spec.width, height: spec.height, position: { x: typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : center.x, y: typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : center.y }, metadata: type === CanvasNodeType.Text ? { content: args.content } : { composerContent: args.content, genConfig: defaultConfig } };
+      pushHistory();
+      setNodes(previous => [...previous, node]);
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      return { id: node.id };
+    }
+    if (name === 'delete_nodes') {
+      if (!Array.isArray(args.ids) || !args.ids.every(id => typeof id === 'string')) throw new Error('Invalid node ids');
+      deleteNodes(args.ids);
+      return { deleted: args.ids };
+    }
+    if (name === 'connect_nodes') {
+      if (args.from === args.to || !current.nodes.some(node => node.id === args.from) || !current.nodes.some(node => node.id === args.to)) throw new Error('Invalid connection');
+      const edge = { id: nanoid(), fromNodeId: String(args.from), toNodeId: String(args.to) };
+      pushHistory();
+      setConnections(previous => previous.some(item => item.fromNodeId === edge.fromNodeId && item.toNodeId === edge.toNodeId) ? previous : [...previous, edge]);
+      return edge;
+    }
+    const node = current.nodes.find(node => node.id === args.id);
+    if (!node) throw new Error('Node unavailable');
+    if (name === 'update_node') {
+      if (args.content !== undefined && (typeof args.content !== 'string' || ![CanvasNodeType.Text, CanvasNodeType.Config, CanvasNodeType.TextAnnotation].includes(node.type))) throw new Error('Invalid text update');
+      pushHistory();
+      patchNode(node.id, value => ({ ...value, title: typeof args.title === 'string' ? args.title : value.title, position: { x: typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : value.position.x, y: typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : value.position.y }, metadata: { ...value.metadata, ...(typeof args.content === 'string' ? node.type === CanvasNodeType.Config ? { composerContent: args.content } : { content: args.content } : {}) } }));
+      return { updated: node.id };
+    }
+    if (name === 'generate_image' && node.type === CanvasNodeType.Config) {
+      await runGeneration(node, true);
+      return { submitted: node.id };
+    }
+    throw new Error('Unknown canvas tool');
+  }, [projectId, assistantContext, viewportCenterWorld, defaultConfig, pushHistory, deleteNodes, patchNode, runGeneration]);
+  useLocalCanvasMcp(active, projectId, async (name, args) => {
+    if (name === 'read_canvas') {
+      const visibleNodes = nodes.slice(0, 200).map(node => ({
+        id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height,
+        status: node.metadata?.status, groupId: node.metadata?.groupId,
+        text: node.type === CanvasNodeType.Text || node.type === CanvasNodeType.TextAnnotation
+          ? node.metadata?.content?.slice(0, 1200)
+          : node.type === CanvasNodeType.Config ? node.metadata?.composerContent?.slice(0, 1200) : undefined,
+      }));
+      const visible = new Set(visibleNodes.map(node => node.id));
+      return { selectedIds, nodes: visibleNodes, connections: connections.filter(edge => visible.has(edge.fromNodeId) && visible.has(edge.toNodeId)).slice(0, 800), totalNodes: nodes.length };
+    }
+    const result = await executeAssistantTool(name, args);
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return result;
+  });
 
   // 单节点重试（带冷却）
   const RETRY_COOLDOWN_MS = 3000;
@@ -1028,7 +1258,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
 
       beginGesture();
       const origin = new Map<string, Position>();
-      for (const id of nextSelection.length ? nextSelection : [nodeId]) {
+      for (const id of expandCanvasSelection(nodes, nextSelection.length ? nextSelection : [nodeId])) {
         const target = nodes.find((item) => item.id === id);
         if (target) origin.set(id, { ...target.position });
       }
@@ -1106,6 +1336,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     const handleUp = () => {
       const current = interaction.current;
       if (current?.kind === "connect") {
+        pushHistory();
         setConnecting((conn) => {
           if (conn?.targetId) {
             const from = current.handle.handleType === "source" ? current.handle.nodeId : conn.targetId;
@@ -1139,12 +1370,14 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
     };
-  }, [nodes, viewport.k, worldFromClient]);
+  }, [nodes, viewport.k, worldFromClient, pushHistory]);
 
   // ---- keyboard ----
   useEffect(() => {
+    if (!active) return;
     const handler = (event: KeyboardEvent) => {
       const editing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable);
+      if (editing || event.isComposing || document.querySelector('[role="dialog"]')) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
         if (event.shiftKey) redo();
@@ -1156,17 +1389,20 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
         redo();
         return;
       }
-      if (editing) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
-        clipboard.current = nodes.filter((node) => selectedIds.includes(node.id)).map((node) => ({ ...node, metadata: { ...node.metadata } }));
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        setSelectedIds(nodes.map(node => node.id));
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
-        if (!clipboard.current.length) return;
-        pushHistory();
-        const clones = clipboard.current.map((node) => ({ ...node, id: nanoid(), position: { x: node.position.x + 40, y: node.position.y + 40 }, metadata: { ...node.metadata } }));
-        setNodes((prev) => [...prev, ...clones]);
-        setSelectedIds(clones.map((node) => node.id));
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'g') {
+        event.preventDefault();
+        if (event.shiftKey) ungroupSelection();
+        else groupSelection();
+        return;
+      }
+      if (event.key === 'Escape') {
+        setSelectedIds([]);
+        setContextMenu(null);
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
@@ -1176,12 +1412,36 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
         }
       }
     };
+    /** 将选中的子图写入剪贴板，输入复制事件，返回含类型标记的文本。 */
+    const copy = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input,textarea,[contenteditable="true"],[role="dialog"]') || !selectedIds.length) return;
+      const ids = new Set(expandCanvasSelection(nodes, selectedIds));
+      clipboard.current = structuredClone({ nodes: nodes.filter(node => ids.has(node.id)), connections: connections.filter(edge => ids.has(edge.fromNodeId) && ids.has(edge.toNodeId)) });
+      event.clipboardData?.setData('text/plain', 'flyreq-canvas-selection');
+      event.preventDefault();
+    };
+    /** 从内部剪贴板粘贴子图，输入粘贴事件，返回重新编号后的节点与连线。 */
+    const paste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input,textarea,[contenteditable="true"],[role="dialog"]') || event.clipboardData?.getData('text/plain') !== 'flyreq-canvas-selection' || !clipboard.current.nodes.length) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      pushHistory();
+      const cloned = cloneCanvasSelection(clipboard.current.nodes, clipboard.current.connections, 40);
+      setNodes(previous => [...previous, ...cloned.nodes]);
+      setConnections(previous => [...previous, ...cloned.connections]);
+      setSelectedIds(cloned.nodes.map(node => node.id));
+    };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [deleteNodes, nodes, pushHistory, redo, selectedIds, undo]);
+    window.addEventListener('copy', copy);
+    window.addEventListener('paste', paste, true);
+    return () => { window.removeEventListener("keydown", handler); window.removeEventListener('copy', copy); window.removeEventListener('paste', paste, true); };
+  }, [active, connections, deleteNodes, nodes, pushHistory, redo, selectedIds, undo, groupSelection, ungroupSelection]);
 
   // ---- 粘贴图片/文本：选中单个同类节点则填充，否则在视口中心新建 ----
   useEffect(() => {
+    if (!active) return;
     const handlePaste = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
@@ -1221,9 +1481,10 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [createImageNode, fillNodeWithConfirm, nodes, pushHistory, selectedIds, showToast, viewportCenterWorld]);
+  }, [active, createImageNode, fillNodeWithConfirm, nodes, pushHistory, selectedIds, showToast, viewportCenterWorld]);
 
   useEffect(() => {
+    if (!active) return;
     const handlePasteText = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
@@ -1249,7 +1510,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     };
     window.addEventListener("paste", handlePasteText);
     return () => window.removeEventListener("paste", handlePasteText);
-  }, [createTextNode, fillTextNodeWithConfirm, nodes, pushHistory, selectedIds, viewportCenterWorld]);
+  }, [active, createTextNode, fillTextNodeWithConfirm, nodes, pushHistory, selectedIds, viewportCenterWorld]);
 
   const relatedIds = useMemo(() => {
     const set = new Set<string>();
@@ -1282,7 +1543,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
     (nodeId: string) => {
       patchNode(nodeId, (node) => ({
         ...node,
-        metadata: { ...node.metadata, renderMode: node.metadata?.renderMode === "markdown" ? "plain" : "markdown" },
+        metadata: { ...node.metadata, renderMode: ({ plain: 'markdown', markdown: 'html', html: 'svg', svg: 'plain' } as const)[node.metadata?.renderMode || 'plain'] },
       }));
     },
     [patchNode],
@@ -1331,7 +1592,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
           input: [{ role: "user", content: [{ type: "input_text" as const, text: `${systemPrompt}\n\n---\n\n用户输入：\n${prompt}` }] }],
         };
 
-        const response = await fetch("/api/flyreq/proxy/text", {
+        const response = await fetchTextModel("/api/flyreq/proxy/text", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1514,10 +1775,12 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
 
   return (
     <div className="relative h-full w-full">
+      {persistenceError && <div role="alert" className="absolute bottom-16 left-3 z-[70] max-w-[calc(100%-1.5rem)] rounded-lg border border-destructive/30 bg-card p-3 text-sm text-destructive"><p className="break-words">{t('canvas.saveFailed')}</p><Button size="sm" variant="outline" onClick={retrySave}>{t('common.retry')}</Button></div>}
+      <CanvasAssistant sessions={assistantSessions} onChange={sessions => updateProject(projectId, { assistantSessions: sessions })} context={assistantContext} tools={CANVAS_ASSISTANT_TOOLS} execute={executeAssistantTool} getImages={assistantImages} onInsertText={text => { pushHistory(); setNodes(previous => [...previous, createTextNode(viewportCenterWorld(), text)]); }} onPasteFiles={files => ingestFiles(files)} />
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/*,audio/*"
         multiple
         hidden
         onChange={(event) => {
@@ -1526,10 +1789,17 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
           uploadTargetRef.current = null;
           if (files && files.length) {
             if (targetId) {
-              const file = Array.from(files).find((item) => item.type.startsWith("image/"));
+              const target = nodes.find(node => node.id === targetId);
+              const file = Array.from(files).find(item => target?.type === CanvasNodeType.Video ? item.type.startsWith('video/') : target?.type === CanvasNodeType.Audio ? item.type.startsWith('audio/') : item.type.startsWith('image/'));
               if (file) {
                 void (async () => {
                   try {
+                    if (target?.type === CanvasNodeType.Video || target?.type === CanvasNodeType.Audio) {
+                      const stored = await storeCanvasMedia(file);
+                      pushHistory();
+                      patchNode(targetId, node => ({ ...node, title: file.name, metadata: storedToMetadata(stored) }));
+                      return;
+                    }
                     const dataUrl = await readFileAsDataUrl(file);
                     const stored = await uploadImage(dataUrl);
                     fillNodeWithConfirm(targetId, stored);
@@ -1547,6 +1817,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       />
 
       <InfiniteCanvas
+        onViewportGestureStart={pushHistory}
         containerRef={containerRef}
         viewport={viewport}
         backgroundMode={backgroundMode}
@@ -1580,12 +1851,15 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
             <CanvasNode
               key={node.id}
               data={node}
+              onOpenDirector={id => { directorEditedRef.current = false; setDirectorId(id); }}
+              upstreamText={connections.filter(edge => edge.toNodeId === node.id).map(edge => nodes.find(source => source.id === edge.fromNodeId)).filter(source => source?.type === CanvasNodeType.Text).map(source => source?.metadata?.content || '').join('\n')}
               imageUrl={nodeImageUrl(node)}
               isSelected={selectedIds.includes(node.id)}
               isRelated={relatedIds.has(node.id)}
               isConnectionTarget={connecting?.targetId === node.id}
               referenceLimitExceeded={Boolean(referenceLimit?.exceeded)}
-              zIndex={nodeZIndexMap[node.id] ?? 1}
+              zIndex={node.type === CanvasNodeType.Group ? 0 : nodeZIndexMap[node.id] ?? 1}
+              onError={message => showToast(message, 'error')}
               showImageInfo={showImageInfo}
               onPointerDownNode={handleNodePointerDown}
               onSelectNode={(id) => { if (!selectedIds.includes(id)) setSelectedIds([id]); }}
@@ -1621,7 +1895,14 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
               }}
               onToggleRenderMode={handleToggleRenderMode}
               onAiGenerate={handleAiTextOpen}
-              renderPanel={(configNode, onSelect) => (
+              renderPanel={(configNode, onSelect) => configNode.type === CanvasNodeType.Plugin ? <CanvasPluginNode
+                entry={pluginNodes.find(entry => entry.node.type === configNode.metadata?.pluginType)}
+                data={configNode} nodes={nodes} connections={connections} selected={selectedIds.includes(configNode.id)} scale={viewport.k}
+                onChange={patch => {
+                  pushHistory();
+                  patchNode(configNode.id, current => ({ ...current, ...patch, metadata: { ...current.metadata, ...patch.metadata } }));
+                }}
+              /> : (
                 <CanvasConfigNodePanel
                   prompt={configNode.metadata?.composerContent || ""}
                   references={buildNodeMentionReferences(configNode, nodes, connections, imageUrls)}
@@ -1689,6 +1970,19 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       </div>
 
       <CanvasToolbar
+        pluginNodes={pluginNodes.filter(entry => entry.node.showInCreateMenu !== false).map(({ node }) => ({ type: node.type, title: node.title, add: () => addPluginNode(node) }))}
+        onGenerateAudio={() => setAudioDraft(nodes.filter(node => selectedIds.includes(node.id) && node.type === CanvasNodeType.Text).map(node => node.metadata?.content || '').join('\n\n'))}
+        onGenerateVideo={() => void openVideoGeneration()}
+        onImportAssets={() => setUnifiedAssetsOpen(true)}
+        onAddVideo={() => addNode(CanvasNodeType.Video)}
+        onAddAudio={() => addNode(CanvasNodeType.Audio)}
+        onAddDirector={() => addNode(CanvasNodeType.Director)}
+        onGroup={groupSelection}
+        onUngroup={ungroupSelection}
+        canUngroup={nodes.some(node => selectedIds.includes(node.id) && node.type === CanvasNodeType.Group)}
+        onShortcuts={() => setShortcutsOpen(true)}
+        onInspect={() => setInspectOpen(true)}
+        onDuplicate={() => duplicateNodes(selectedIds)}
         selectedCount={selectedIds.length}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
@@ -1704,19 +1998,44 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
         onUndo={undo}
         onRedo={redo}
         onDelete={() => deleteNodes(selectedIds)}
-        onBackgroundModeChange={setBackgroundMode}
+        onBackgroundModeChange={mode => { pushHistory(); setBackgroundMode(mode); }}
         onShowImageInfoChange={setShowImageInfo}
       />
+
+      {audioDraft !== null && <CanvasAudioDialog initialText={audioDraft} onClose={() => setAudioDraft(null)} onInsert={async (blob, text) => {
+        const stored = await storeCanvasMedia(blob);
+        const node: CanvasNodeData = { id: nanoid(), type: CanvasNodeType.Audio, title: t('assets.audio'), position: viewportCenterWorld(), width: 360, height: 140, metadata: storedToMetadata(stored, { prompt: text }) };
+        pushHistory();
+        setNodes(previous => [...previous, node]);
+        setSelectedIds([node.id]);
+      }} />}
+
+      <UnifiedAssetPickerDialog open={unifiedAssetsOpen} onOpenChange={setUnifiedAssetsOpen} onConfirm={assets => void insertAssets(assets)} />
+      <Dialog open={Boolean(videoDraft)} onOpenChange={open => { if (!open) setVideoDraft(null); }}>
+        <DialogContent className="h-[94dvh] max-h-[94dvh] overflow-y-auto sm:max-w-[94vw]">
+          <DialogHeader><DialogTitle>{t('video.generate')}</DialogTitle></DialogHeader>
+          {videoDraft && <VideoGenerationWorkspace initialDraft={videoDraft} onConfigureApiKey={onRequireApiKey} showToast={showToast} onInsertVideo={insertGeneratedVideo} />}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg"><DialogHeader><DialogTitle>{t('canvas.shortcuts')}</DialogTitle></DialogHeader><p className="break-words text-sm leading-relaxed text-muted-foreground">{t('canvas.shortcutHelp')}</p></DialogContent>
+      </Dialog>
+      <Dialog open={inspectOpen} onOpenChange={setInspectOpen}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t('canvas.inspect')}</DialogTitle></DialogHeader><pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted p-3 text-xs">{JSON.stringify(nodes.filter(node => selectedIds.includes(node.id)), null, 2)}</pre></DialogContent>
+      </Dialog>
 
       <CanvasZoomControls
         scale={viewport.k}
         onScaleChange={(scale) => {
+          pushHistory();
           const center = { x: viewportSize.width / 2, y: viewportSize.height / 2 };
           const worldX = (center.x - viewport.x) / viewport.k;
           const worldY = (center.y - viewport.y) / viewport.k;
           setViewport({ k: scale, x: center.x - worldX * scale, y: center.y - worldY * scale });
         }}
         onReset={() => {
+          pushHistory();
           // 重置视图：将所有节点内容居中并自动缩放，保证全部可见（Fix 7）
           if (!nodes.length) { setViewport({ x: 0, y: 0, k: 1 }); return; }
           const PAD = 80;
@@ -1754,6 +2073,7 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
           onSplit: () => contextNode && openDialog("split", contextNode),
           onUpscale: () => contextNode && openDialog("upscale", contextNode),
           onAngle: () => contextNode && openDialog("angle", contextNode),
+          onPanorama: () => contextNode && openDialog("panorama", contextNode),
           onDeleteConnection: () => {
             if (contextMenu?.type === "connection") {
               pushHistory();
@@ -1855,6 +2175,37 @@ export function CanvasEditor({ projectId, onBack, onRequireApiKey, showToast, sh
       </Dialog>
 
       {dialog?.type === "crop" && <CanvasCropDialog open source={dialog.source} onClose={() => setDialog(null)} onApply={(dataUrl) => void applyOpResult(dialog.nodeId, dataUrl)} />}
+      {directorId && nodes.some(node => node.id === directorId) && <CanvasDirector
+        key={directorId}
+        initial={nodes.find(node => node.id === directorId)?.metadata?.directorScene}
+        onClose={() => setDirectorId(null)}
+        onSave={scene => {
+          if (!directorEditedRef.current) {
+            pushHistory();
+            directorEditedRef.current = true;
+          }
+          patchNode(directorId, node => ({ ...node, metadata: { ...node.metadata, directorScene: scene } }));
+        }}
+        onMedia={async (blob, kind) => {
+          if (!blob.size) throw new Error(t('director.mediaError'));
+          const source = nodes.find(node => node.id === directorId);
+          if (!source) throw new Error(t('canvas.mediaUnavailable'));
+          const stored = kind === 'image' ? await uploadImage(blob) : await storeCanvasMedia(blob);
+          const position = { x: source.position.x + source.width + 50, y: source.position.y + connections.filter(edge => edge.fromNodeId === directorId).length * 40 };
+          const result = kind === 'image'
+            ? createImageNode(position, { metadata: storedToMetadata(stored), ...fitNodeSize(stored.width, stored.height, 320, 240) })
+            : { id: nanoid(), type: CanvasNodeType.Video, title: t('assets.video'), position, width: 400, height: 280, metadata: storedToMetadata(stored) };
+          pushHistory();
+          setNodes(previous => [...previous, result]);
+          setConnections(previous => [...previous, { id: nanoid(), fromNodeId: directorId, toNodeId: result.id }]);
+        }}
+      />}
+      {dialog?.type === "panorama" && <CanvasPanoramaDialog source={dialog.source} onClose={() => setDialog(null)} onCapture={async image => {
+        const sourceNode = nodes.find(node => node.id === dialog.nodeId);
+        if (!sourceNode) throw new Error(t('canvas.mediaUnavailable'));
+        await applySplitResult(sourceNode, [{ row: 0, column: 0, dataUrl: image }]);
+        setDialog(null);
+      }} />}
       {dialog?.type === "upscale" && <CanvasUpscaleDialog open source={dialog.source} onClose={() => setDialog(null)} onApply={(dataUrl) => void applyOpResult(dialog.nodeId, dataUrl)} />}
       {dialog?.type === "angle" && <CanvasAngleDialog open source={dialog.source} onClose={() => setDialog(null)} onApply={(dataUrl) => void applyOpResult(dialog.nodeId, dataUrl)} />}
       {dialog?.type === "split" && (

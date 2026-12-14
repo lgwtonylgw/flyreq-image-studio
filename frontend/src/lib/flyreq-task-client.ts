@@ -253,6 +253,8 @@ async function fetchWithTimeout(
  * @returns 新建服务端任务标识。
  */
 export async function createFlyreqTask(input: CreateFlyreqTaskInput): Promise<string> {
+  const scripted = await (await import('./call-scripts/tasks')).createScriptImageTasks(input, 1);
+  if (scripted) return scripted[0];
   const response = await fetchWithTimeout('/api/flyreq/tasks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -269,6 +271,8 @@ export async function createFlyreqTask(input: CreateFlyreqTaskInput): Promise<st
  * @returns 按图片序号排序的服务端任务标识列表。
  */
 export async function createFlyreqTasks(input: CreateFlyreqTaskInput): Promise<string[]> {
+  const scripted = await (await import('./call-scripts/tasks')).createScriptImageTasks(input, input.parallelCount);
+  if (scripted) return scripted;
   const response = await fetchWithTimeout('/api/flyreq/tasks/batch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -395,6 +399,7 @@ export function resolveTextTaskProvider(modelId: string): { apiKey: string; base
 }
 
 export async function getFlyreqTask(taskId: string): Promise<FlyreqTaskResponse> {
+  if (taskId.startsWith('script:')) return (await import('./call-scripts/tasks')).getScriptImageTask(taskId);
   const response = await fetchWithTimeout(`/api/flyreq/tasks/${encodeURIComponent(taskId)}`, {
     method: 'GET',
     cache: 'no-store',
@@ -411,6 +416,7 @@ export async function getFlyreqQueueStatus(): Promise<FlyreqQueueStatus> {
 }
 
 export async function ackFlyreqTask(taskId: string): Promise<void> {
+  if (taskId.startsWith('script:')) return;
   await fetch(`/api/flyreq/tasks/${encodeURIComponent(taskId)}/ack`, {
     method: 'POST',
   }).catch(() => undefined);

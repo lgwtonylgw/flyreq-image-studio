@@ -1,10 +1,15 @@
 import type { AspectRatio, OutputSize } from "@/lib/gemini-config";
 import type { GptImageBackground, GptImageOutputFormat, GptImageQuality, GptImageStyle, ParallelCount } from "@/lib/model-capabilities";
+import type { DirectorScene } from './components/canvas-director';
 
 export type Position = {
   x: number;
   y: number;
 };
+
+/** 画布助手消息及会话随项目备份，工具执行结果使用纯文本记录。 */
+export type CanvasAssistantMessage = { id: string; role: 'user' | 'assistant'; text: string; error?: boolean };
+export type CanvasAssistantSession = { id: string; title: string; messages: CanvasAssistantMessage[] };
 
 export type ViewportTransform = {
   x: number;
@@ -17,10 +22,14 @@ export enum CanvasNodeType {
   Text = "text",
   Config = "config",
   TextAnnotation = "textAnnotation",
+  Video = "video",
+  Audio = "audio",
+  Group = "group",
+  Director = "director",
+  Plugin = "plugin",
 }
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "submitting" | "queued" | "processing" | "error";
-/** 移植后画布只生成图像（走宿主任务队列），不含 video/audio。 */
 export type CanvasGenerationMode = "image";
 export type CanvasImageGenerationType = "generation" | "edit";
 
@@ -39,6 +48,10 @@ export type CanvasGenerationConfig = {
 };
 
 export type CanvasNodeMetadata = {
+  directorScene?: DirectorScene;
+  pluginType?: string;
+  /** 分组保持绝对坐标，移动组时统一移动成员。 */
+  groupId?: string;
   content?: string;
   composerContent?: string;
   prompt?: string;
@@ -75,7 +88,7 @@ export type CanvasNodeMetadata = {
   /** 画布导入流程中的节点角色，用于空目标图节点也能被编排节点 @ 引用。 */
   canvasRole?: "reference" | "target" | "reference-prompt";
   /** Text 节点：渲染模式 */
-  renderMode?: "plain" | "markdown";
+  renderMode?: "plain" | "markdown" | 'html' | 'svg';
   /** Text 节点：AI 生成流式预览内容 */
   streamPreview?: string;
   /** Text 节点：是否正在流式生成中 */

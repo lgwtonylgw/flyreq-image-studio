@@ -1,5 +1,7 @@
 'use client';
 
+import { fetchTextModel } from '@/lib/call-scripts/text-request';
+
 
 
 const ASSET_METADATA_MODEL = 'gpt-5.4-mini';
@@ -78,7 +80,7 @@ export async function generateAssetMetadata(input: GenerateAssetMetadataInput): 
   };
 
   const baseUrl = input.baseUrl || 'https://api.openai.com';
-  const response = await fetch('/api/flyreq/proxy/text', {
+  const response = await fetchTextModel('/api/flyreq/proxy/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
