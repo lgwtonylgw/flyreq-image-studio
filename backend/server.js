@@ -1691,7 +1691,9 @@ function getUpstreamHttpErrorPrefix(status) {
  * @returns 优先提取 error.message 的错误文本，无法提取时返回截断后的原始响应。
  */
 function getVideoUpstreamErrorDetail(payload, responseText, fallback) {
-  const extracted = getMessageFromPayload(payload);
+  const failReason = [payload?.fail_reason, payload?.data?.fail_reason]
+    .find(value => typeof value === 'string' && value.trim());
+  const extracted = getMessageFromPayload(payload) || (failReason ? failReason.trim() : '');
   const detail = extracted || String(responseText || '').trim() || fallback;
   return detail.length > 1000 ? `${detail.slice(0, 1000)}…` : detail;
 }

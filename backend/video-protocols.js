@@ -176,6 +176,27 @@ function resolveVideoRemoteUrl(remoteUrl, baseUrl) {
 }
 
 /**
+ * 判断视频地址是否指向当前任务在 New API 上的受鉴权内容代理端点。
+ * @param {string} remoteUrl 上游返回的视频地址。
+ * @param {string} taskId 上游任务标识。
+ * @returns {boolean} 命中 `/v1/videos/{taskId}/content` 路径时返回 true。
+ */
+function isTaskContentProxyUrl(remoteUrl, taskId) {
+  const value = String(remoteUrl || '').trim();
+  const normalizedTaskId = String(taskId || '').trim();
+  if (!value || !normalizedTaskId) return false;
+
+  let pathname = '';
+  try {
+    pathname = new URL(value).pathname;
+  } catch {
+    pathname = (value.startsWith('/') ? value : `/${value}`).split(/[?#]/)[0];
+  }
+  const encodedTaskId = encodeURIComponent(normalizedTaskId);
+  return pathname === `/v1/videos/${encodedTaskId}/content` || pathname === `/v1/videos/${normalizedTaskId}/content`;
+}
+
+/**
  * 规范化三种协议的任务状态与结果下载地址。
  * @param {'new-api' | 'openai' | 'xai'} protocol 视频协议。
  * @param {Record<string, any>} data 上游任务响应。
@@ -184,18 +205,34 @@ function resolveVideoRemoteUrl(remoteUrl, baseUrl) {
  * @returns {{ state: 'pending' | 'completed' | 'failed' | 'invalid', remoteUrl?: string }} 统一任务状态。
  */
 function normalizeVideoPollResult(protocol, data, baseUrl, taskId) {
-  const status = String(data?.status || '').toLowerCase();
-  if (['failed', 'cancelled', 'expired'].includes(status)) return { state: 'failed' };
+  const payload = data?.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
+  const rawStatus = [data?.status, payload?.status].find(value => typeof value === 'string' && value.trim()) || '';
+  const status = rawStatus.trim().toLowerCase();
+  if (['failed', 'failure', 'cancelled', 'canceled', 'expired'].includes(status)) return { state: 'failed' };
 
-  // 不论请求协议为何，优先识别第三方兼容服务常见的两种直接结果地址。
-  const remoteUrl = [data?.video?.url, data?.url].find(value => typeof value === 'string' && value.trim());
-  if (remoteUrl) return { state: 'completed', remoteUrl: resolveVideoRemoteUrl(remoteUrl, baseUrl) };
+  // 不论请求协议为何，优先识别第三方兼容服务常见的直接结果地址及 New API 的 result_url。
+  const remoteUrl = [
+    data?.video?.url,
+    data?.url,
+    data?.result_url,
+    payload?.video?.url,
+    payload?.url,
+    payload?.result_url,
+  ].find(value => typeof value === 'string' && value.trim());
+  if (remoteUrl) {
+    // New API 的任务内容代理端点需要携带上游鉴权头，统一对齐到当前配置的 baseUrl，
+    // 避免服务端 ServerAddress 与 ApiPublicAddress 域名不一致或走内网重写时丢失鉴权头。
+    if (protocol === 'new-api' && isTaskContentProxyUrl(remoteUrl, taskId)) {
+      return { state: 'completed', remoteUrl: appendVideoApiPath(baseUrl, `/v1/videos/${encodeURIComponent(taskId)}/content`) };
+    }
+    return { state: 'completed', remoteUrl: resolveVideoRemoteUrl(remoteUrl, baseUrl) };
+  }
 
   // OpenAI 官方完成态不返回结果 URL，需要通过同一任务的 content 端点下载。
-  if (status === 'completed' && protocol === 'openai') {
+  if (['completed', 'success', 'succeeded'].includes(status) && protocol === 'openai') {
     return { state: 'completed', remoteUrl: appendVideoApiPath(baseUrl, `/v1/videos/${encodeURIComponent(taskId)}/content`) };
   }
-  if (status === 'completed') return { state: 'invalid' };
+  if (['completed', 'success', 'succeeded'].includes(status)) return { state: 'invalid' };
   return { state: 'pending' };
 }
 

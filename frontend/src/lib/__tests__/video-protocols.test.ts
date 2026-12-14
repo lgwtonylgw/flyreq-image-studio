@@ -134,6 +134,60 @@ describe('视频协议适配器', () => {
     expect(normalizeVideoPollResult('openai', { status: 'expired' }, 'https://api.example', 'video-openai')).toEqual({ state: 'failed' });
   });
 
+  it('兼容 New API 嵌套 data 轮询响应、状态枚举与跨域名内容代理地址', () => {
+    expect(normalizeVideoPollResult('new-api', {
+      code: 'success',
+      message: '',
+      data: {
+        task_id: 'task_123',
+        status: 'IN_PROGRESS',
+        progress: '30%',
+      },
+    }, 'https://api.tokenaigate.com', 'task_123')).toEqual({ state: 'pending' });
+
+    expect(normalizeVideoPollResult('new-api', {
+      code: 'success',
+      message: '',
+      data: {
+        task_id: 'task_123',
+        status: 'SUCCESS',
+        result_url: 'https://tokenaigate.com/v1/videos/task_123/content',
+      },
+    }, 'https://api.tokenaigate.com', 'task_123')).toEqual({
+      state: 'completed',
+      remoteUrl: 'https://api.tokenaigate.com/v1/videos/task_123/content',
+    });
+
+    expect(normalizeVideoPollResult('new-api', {
+      code: 'success',
+      data: {
+        task_id: 'task_123',
+        status: 'SUCCESS',
+        result_url: 'https://cdn.example/video.mp4',
+      },
+    }, 'https://api.tokenaigate.com', 'task_123')).toEqual({
+      state: 'completed',
+      remoteUrl: 'https://cdn.example/video.mp4',
+    });
+
+    expect(normalizeVideoPollResult('new-api', {
+      code: 'success',
+      data: {
+        task_id: 'task_123',
+        status: 'FAILURE',
+        fail_reason: 'upstream failed',
+      },
+    }, 'https://api.tokenaigate.com', 'task_123')).toEqual({ state: 'failed' });
+
+    expect(normalizeVideoPollResult('new-api', {
+      code: 'success',
+      data: {
+        task_id: 'task_123',
+        status: 'SUCCESS',
+      },
+    }, 'https://api.tokenaigate.com', 'task_123')).toEqual({ state: 'invalid' });
+  });
+
   it('非 OpenAI 完成态缺少视频地址时立即标记为格式无效', () => {
     expect(normalizeVideoPollResult('xai', { status: 'completed' }, 'https://api.example', 'request-xai')).toEqual({ state: 'invalid' });
     expect(normalizeVideoPollResult('new-api', { status: 'completed' }, 'https://api.example', 'task-new')).toEqual({ state: 'invalid' });
