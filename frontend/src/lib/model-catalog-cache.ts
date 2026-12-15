@@ -1,8 +1,35 @@
 import { LOCAL_STORAGE_KEYS } from '@/lib/storage-contract';
 
+export interface VideoParameterConstraints {
+  resolutions?: string[];
+  durations?: number[];
+}
+
 export interface ModelCatalogCacheOption {
   id: string;
   name: string;
+  videoConstraints?: VideoParameterConstraints;
+}
+
+/**
+ * 规范化单个模型的视频参数限制配置，空配置返回 undefined。
+ * @param value 远端或缓存中的原始视频参数限制对象。
+ * @returns 清洗并去重后的视频参数限制；未配置时返回 undefined。
+ */
+export function normalizeVideoConstraints(value: unknown): VideoParameterConstraints | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as { resolutions?: unknown; durations?: unknown };
+  const resolutions = Array.isArray(raw.resolutions)
+    ? [...new Set(raw.resolutions.map(item => String(item || '').trim().toLowerCase()).filter(Boolean))]
+    : [];
+  const durations = Array.isArray(raw.durations)
+    ? [...new Set(raw.durations.map(item => Number(item)).filter(num => Number.isInteger(num) && num > 0))].sort((a, b) => a - b)
+    : [];
+  if (resolutions.length === 0 && durations.length === 0) return undefined;
+  return {
+    ...(resolutions.length > 0 ? { resolutions } : {}),
+    ...(durations.length > 0 ? { durations } : {}),
+  };
 }
 
 export interface ModelCatalogCacheEntry {
@@ -54,10 +81,15 @@ function normalizeOptions(value: unknown): ModelCatalogCacheOption[] {
   const unique = new Map<string, ModelCatalogCacheOption>();
   for (const item of value) {
     if (!item || typeof item !== 'object') continue;
-    const row = item as { id?: unknown; name?: unknown };
+    const row = item as { id?: unknown; name?: unknown; videoConstraints?: unknown; video_constraints?: unknown };
     const id = String(row.id || '').trim();
     if (!id) continue;
-    unique.set(id, { id, name: String(row.name || id).trim() || id });
+    const videoConstraints = normalizeVideoConstraints(row.videoConstraints ?? row.video_constraints);
+    unique.set(id, {
+      id,
+      name: String(row.name || id).trim() || id,
+      ...(videoConstraints ? { videoConstraints } : {}),
+    });
   }
   return [...unique.values()].sort((left, right) => left.id.localeCompare(right.id));
 }

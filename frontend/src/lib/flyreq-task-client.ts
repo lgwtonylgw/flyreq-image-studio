@@ -41,9 +41,12 @@ export interface FlyreqTaskSseResult {
   requests: number;
 }
 
+import { normalizeVideoConstraints, type VideoParameterConstraints } from '@/lib/model-catalog-cache';
+
 export interface RemoteModelOption {
   id: string;
   name: string;
+  videoConstraints?: VideoParameterConstraints;
 }
 
 /**
@@ -60,8 +63,8 @@ export async function fetchRemoteModels(input: { baseUrl: string; apiKey: string
     body: JSON.stringify(input),
   });
   const data = await response.json().catch(() => ({})) as {
-    data?: Array<{ id?: string; model?: string; displayName?: string; name?: string }>;
-    models?: Array<{ id?: string; model?: string; displayName?: string; name?: string }>;
+    data?: Array<{ id?: string; model?: string; displayName?: string; name?: string; video_constraints?: unknown }>;
+    models?: Array<{ id?: string; model?: string; displayName?: string; name?: string; video_constraints?: unknown }>;
     error?: string | { message?: string };
   };
   if (!response.ok) {
@@ -73,7 +76,12 @@ export async function fetchRemoteModels(input: { baseUrl: string; apiKey: string
   for (const row of rows) {
     const id = String(row?.id || row?.model || '').replace(/^models\//, '').trim();
     if (!id) continue;
-    unique.set(id, { id, name: String(row?.displayName || row?.name || id).trim() || id });
+    const videoConstraints = normalizeVideoConstraints(row?.video_constraints);
+    unique.set(id, {
+      id,
+      name: String(row?.displayName || row?.name || id).trim() || id,
+      ...(videoConstraints ? { videoConstraints } : {}),
+    });
   }
   return [...unique.values()].sort((left, right) => left.id.localeCompare(right.id));
 }

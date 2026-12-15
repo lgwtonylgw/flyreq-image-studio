@@ -626,12 +626,40 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
   const maxReferenceImages = Math.min(config.maxRefImages, protocolProfile.references.images);
   const maxReferenceVideos = Math.min(config.maxRefVideos, protocolProfile.references.videos);
   const maxReferenceAudios = Math.min(config.maxRefAudios, protocolProfile.references.audios);
+  const activeVideoConstraints = useMemo(
+    () => remoteModelOptions.find(option => option.id === remoteModelId)?.videoConstraints,
+    [remoteModelId, remoteModelOptions],
+  );
+  const constrainedResolutions = useMemo(() => {
+    const raw = activeVideoConstraints?.resolutions;
+    if (!raw || raw.length === 0) return null;
+    const parsed: number[] = [];
+    for (const item of raw) {
+      const lower = item.trim().toLowerCase();
+      if (lower === '4k') parsed.push(2160);
+      else if (lower === '2k') parsed.push(1440);
+      else {
+        const num = Number(lower.replace(/p$/, ''));
+        if (Number.isInteger(num) && num > 0) parsed.push(num);
+      }
+    }
+    const unique = [...new Set(parsed)];
+    return unique.length > 0 ? unique : null;
+  }, [activeVideoConstraints]);
+  const constrainedDurations = useMemo(() => {
+    const raw = activeVideoConstraints?.durations;
+    return raw && raw.length > 0 ? raw : null;
+  }, [activeVideoConstraints]);
+  const allowCustomDuration = constrainedDurations
+    ? false
+    : protocolProfile.parameters.duration.mode === 'range';
   const durationOptions = useMemo(() => {
+    if (constrainedDurations) return constrainedDurations;
     const options = getVideoProtocolDurations(protocolProfile);
     if (!options.includes(15) && isValidVideoProtocolDuration(protocolProfile, 15)) options.push(15);
     return [...new Set(options)].sort((left, right) => left - right);
-  }, [protocolProfile]);
-  const durationPlaceholder = protocolProfile.parameters.duration.mode === 'enum'
+  }, [constrainedDurations, protocolProfile]);
+  const durationPlaceholder = !allowCustomDuration
     ? durationOptions.join('/')
     : `${protocolProfile.parameters.duration.min}-${protocolProfile.parameters.duration.max} ${t('video.secondsUnit')}`;
 
@@ -1150,9 +1178,21 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
   }, [config.maxReferenceAudioBytes, config.maxReferenceImageBytes, config.maxReferenceVideoBytes, maxReferenceAudios, maxReferenceImages, maxReferenceVideos, protocolProfile.references.audioMimeTypes, protocolProfile.references.imageMimeTypes, protocolProfile.references.videoMimeTypes, referenceAudios.length, referenceImages.length, referenceVideos.length]);
 
   const activeResolution = resolutionMode === 'custom' ? Number(customResolution) : resolution;
-  const resolutionCapability = protocolProfile.parameters.resolution;
+  const resolutionCapability = useMemo(
+    () => (constrainedResolutions
+      ? { visible: true, values: constrainedResolutions, allowCustom: false }
+      : protocolProfile.parameters.resolution),
+    [constrainedResolutions, protocolProfile.parameters.resolution],
+  );
+  // 模型配置了清晰度/秒数限制时，自动将不合法的当前选项切回第一个允许值。
+  useEffect(() => {
+    if (constrainedDurations && (durationMode === 'custom' || !constrainedDurations.includes(seconds))) {
+      setDurationMode('preset');
+      setSeconds(constrainedDurations[0]);
+    }
+  }, [constrainedDurations, durationMode, seconds]);
   // 自定义清晰度保留输入值供校验和提交使用，避免尺寸为 768p 时回退发送 480p。
-  const activeProtocolResolution = resolutionMode === 'custom' || resolutionCapability.values.includes(activeResolution)
+  const activeProtocolResolution = (resolutionMode === 'custom' && resolutionCapability.allowCustom) || resolutionCapability.values.includes(activeResolution)
     ? activeResolution
     : (resolutionCapability.values[0] || activeResolution);
   const sizeCapability = protocolProfile.parameters.size;
@@ -1184,6 +1224,15 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
       setSizeMode('preset');
     }
   }, [protocolProfile.parameters.aspectRatio.values, requestModel, sizeCapability.allowCustom, sizeCapability.values]);
+  // 模型配置了清晰度限制时，自动将不合法的清晰度切回第一个允许值，并同步更新视频尺寸。
+  useEffect(() => {
+    if (constrainedResolutions && (resolutionMode === 'custom' || !constrainedResolutions.includes(resolution))) {
+      const nextResolution = constrainedResolutions[0];
+      setResolutionMode('preset');
+      setResolution(nextResolution);
+      updateVideoSizeFromAspectRatio(sizeAspectRatio, nextResolution);
+    }
+  }, [constrainedResolutions, resolution, resolutionMode, sizeAspectRatio, updateVideoSizeFromAspectRatio]);
   // 切换到 H3 模型及恢复旧任务时，同步修正尺寸输入框与实际提交尺寸。
   useEffect(() => {
     const currentSize = sizeMode === 'custom' ? `${customWidth}x${customHeight}` : videoSize;
@@ -1217,7 +1266,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
   const activeAspectRatio = protocolAspectRatioOptions.some(value => value === aspectRatio)
     ? aspectRatio
     : (protocolAspectRatioOptions[0] || '');
-  const activeSeconds = durationMode === 'custom'
+  const activeSeconds = durationMode === 'custom' && allowCustomDuration
     ? Number(customSeconds)
     : (durationOptions.includes(seconds) ? seconds : durationOptions[0]);
   const activeResolutionValid = !resolutionCapability.visible
@@ -1227,7 +1276,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
     || sizeCapability.values.includes(activeVideoSize)
     || (sizeCapability.allowCustom && isValidVideoSize(activeVideoSize));
   const activeAspectRatioValid = !protocolProfile.parameters.aspectRatio.visible || protocolProfile.parameters.aspectRatio.values.includes(activeAspectRatio);
-  const activeDurationValid = Boolean(selectedModel && isValidVideoProtocolDuration(protocolProfile, activeSeconds));
+  const activeDurationValid = Boolean(selectedModel && (constrainedDurations ? constrainedDurations.includes(activeSeconds) : isValidVideoProtocolDuration(protocolProfile, activeSeconds)));
   const activeReferenceImageCountValid = referenceImages.length <= maxReferenceImages;
   const activeReferenceImageMimeTypesValid = referenceImages.every(file => isAllowedVideoReferenceMimeType(file.type, protocolProfile.references.imageMimeTypes));
   const activeReferenceImagesValid = activeReferenceImageCountValid && activeReferenceImageMimeTypesValid;
@@ -1687,7 +1736,7 @@ export function VideoGenerationWorkspace({ wideMode = false, onConfigureApiKey, 
                     <span className="flex h-5 items-center gap-1 text-xs font-medium text-muted-foreground"><Clock3 className="size-3" />{t('video.seconds')}</span>
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       {durationOptions.map(value => <button type="button" key={value} className={cn(parameterButton, durationMode === 'preset' && activeSeconds === value && 'border-primary bg-primary/10 text-primary')} onClick={() => { setSeconds(value); setDurationMode('preset'); }}>{value}s</button>)}
-                      {protocolProfile.parameters.duration.mode === 'range' && <Input className="h-8 w-28 shrink-0 rounded-md px-2 text-xs" inputMode="numeric" value={customSeconds} placeholder={durationPlaceholder} onChange={event => { setCustomSeconds(event.target.value); const value = Number(event.target.value); if (isValidVideoDuration(value)) { setSeconds(value); setDurationMode('custom'); } }} />}
+                      {allowCustomDuration && <Input className="h-8 w-28 shrink-0 rounded-md px-2 text-xs" inputMode="numeric" value={customSeconds} placeholder={durationPlaceholder} onChange={event => { setCustomSeconds(event.target.value); const value = Number(event.target.value); if (isValidVideoDuration(value)) { setSeconds(value); setDurationMode('custom'); } }} />}
                     </div>
                   </div>
                   {sizeCapability.visible && <div className="min-w-0 space-y-1.5">
